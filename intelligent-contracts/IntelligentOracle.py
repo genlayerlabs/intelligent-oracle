@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from genlayer import *
@@ -111,8 +111,12 @@ class IntelligentOracle(gl.Contract):
         if self.status == _STATUS_RESOLVED:
             raise gl.vm.UserError("Cannot resolve an already resolved oracle.")
 
-        current_date = datetime.now().astimezone().date()
+        # Security Fix: Use the consensus-provided block timestamp in UTC instead of local wall-clock time
+        # to ensure deterministic execution across all validators.
+        current_time = datetime.fromtimestamp(gl.block.timestamp, timezone.utc)
+        current_date = current_time.date()
         earliest_date = datetime.fromisoformat(self.earliest_resolution_date).date()
+        
         if current_date < earliest_date:
             raise gl.vm.UserError("Cannot resolve before the earliest resolution date.")
 
@@ -183,7 +187,7 @@ the provided webpage HTML content, the resolution date, and the list of potentia
 </webpage_content>
 
 <current_date>
-{datetime.now().astimezone()}
+{current_time.isoformat()}
 </current_date>
 
 <earliest_resolution_date>
@@ -248,7 +252,7 @@ the correct outcome based on processed data from each individual data source.
 </processed_data>
 
 <current_date>
-{datetime.now().astimezone()}
+{current_time.isoformat()}
 </current_date>
 
 <earliest_resolution_date>
