@@ -111,9 +111,9 @@ class IntelligentOracle(gl.Contract):
         if self.status == _STATUS_RESOLVED:
             raise gl.vm.UserError("Cannot resolve an already resolved oracle.")
 
-        # Security Fix: Use the consensus-provided block timestamp in UTC instead of local wall-clock time
-        # to ensure deterministic execution across all validators.
-        current_time = datetime.fromtimestamp(gl.block.timestamp, timezone.utc)
+        # Security Fix: Use the consensus-provided transaction timestamp in UTC instead of local wall-clock time
+        # to ensure deterministic execution across all validators and compatibility with the current GenVM runner.
+        current_time = datetime.fromisoformat(gl.message_raw["datetime"]).astimezone(timezone.utc)
         current_date = current_time.date()
         earliest_date = datetime.fromisoformat(self.earliest_resolution_date).date()
         
