@@ -10,20 +10,21 @@ import {
   formatCatalogForPrompt,
 } from "@/lib/sources-catalog";
 import type { OracleChatMessage } from "@/lib/types";
+import { isRequestOriginAllowed } from "@/lib/request-origin";
+import { checkRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
+// Requests older than roughly this many requests per window are refused
+// before they ever reach OpenRouter. This is a coarse, best-effort cap
+// (in-memory, per server instance) meant to bound API spend from a single
+// origin/IP, not a precise quota system.
+const CHAT_RATE_LIMIT = { windowMs: 60_000, maxRequests: 20 };
+
 function getCorsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get("origin");
-  if (!origin) return {};
-
-  const allowed = (process.env.ALLOWED_ORIGINS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (!allowed.includes(origin)) return {};
+  if (!origin || !isRequestOriginAllowed(request, origin)) return {};
 
   return {
     "Access-Control-Allow-Origin": origin,
@@ -39,6 +40,30 @@ export function OPTIONS(request: Request) {
 
 export async function POST(request: Request) {
   const corsHeaders = getCorsHeaders(request);
+
+  // Only same-origin calls from this app's own pages, or an explicitly
+  // allowlisted cross-origin caller (ALLOWED_ORIGINS), may reach OpenRouter.
+  // A request with no Origin header at all (curl, a bot, a server-to-server
+  // call) is neither, so it is refused here rather than merely omitted from
+  // the CORS response headers below. See .env.example for the intended
+  // contract this enforces.
+  const origin = request.headers.get("origin");
+  if (!origin || !isRequestOriginAllowed(request, origin)) {
+    return Response.json(
+      { error: "Origin not allowed." },
+      { status: 403, headers: corsHeaders },
+    );
+  }
+
+  const clientId =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || origin;
+  if (!checkRateLimit(clientId, CHAT_RATE_LIMIT)) {
+    return Response.json(
+      { error: "Too many requests. Please try again shortly." },
+      { status: 429, headers: corsHeaders },
+    );
+  }
+
   const apiKey = process.env.OPENROUTER_API_KEY;
   const model = process.env.OPENROUTER_MODEL || "openai/gpt-5-mini";
 
