@@ -1,251 +1,144 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_REFUND_AFTER_SECONDS,
   evaluateOracleConfig,
-  oracleConfigToDeploymentArgs,
+  oracleConfigToCreateParams,
+  oracleConfigToSpec,
   parseOracleConfig,
   parseOracleDraft,
+  sourceCheckClaim,
 } from "@/lib/oracle-config";
-import { utcDateOnly } from "@/lib/resolution-date";
 
 const validConfig = {
   predictionMarketId: "42",
-  title: "Will Team A win?",
+  title: "Will Team A win the 2099 final?",
   description: "Resolves based on the official final score.",
   potentialOutcomes: ["Yes", "No"],
   rules: ["Use the official league result after full time."],
-  dataSourceDomains: ["league.example"],
+  dataSourceDomains: ["www.League.example.com"],
   resolutionURLs: [],
-  earliestResolutionDate: "2099-06-01",
+  resolutionDate: "2099-06-01",
+};
+
+const tweetConfig = {
+  kind: "tweet_proxy",
+  title: "Will @example post about a launch?",
+  description: "Counts original posts only.",
+  potentialOutcomes: ["Yes", "No"],
+  rules: ["Yes if an original post announces a launch; replies do not count."],
+  resolutionDate: "2099-03-01T00:00:00Z",
+  noEventOutcome: "No",
+  targetHandle: "@example",
+  evidenceProxyUrl: "https://proxy.example/api/post?url={url}",
 };
 
 describe("oracle config validation", () => {
-  it("accepts a canonical config and maps deployment args", () => {
+  it("accepts a canonical config with v2 defaults", () => {
     const parsed = parseOracleConfig(validConfig);
-
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
-
-    expect(oracleConfigToDeploymentArgs(parsed.data)).toEqual([
-      "42",
-      validConfig.title,
-      validConfig.description,
-      validConfig.potentialOutcomes,
-      validConfig.rules,
-      validConfig.dataSourceDomains,
-      [],
-      validConfig.earliestResolutionDate,
-    ]);
+    expect(parsed.data.kind).toBe("web");
+    expect(parsed.data.resolutionMode).toBe("not_before_date");
+    expect(parsed.data.resolvePolicy).toBe("anyone");
+    expect(parsed.data.refundAfterSeconds).toBe(DEFAULT_REFUND_AFTER_SECONDS);
   });
 
-  it("requires exactly one source strategy in strict validation", () => {
-    const output = parseOracleConfig({
-      ...validConfig,
-      resolutionURLs: ["https://league.example/result"],
-    });
+  it("maps v1 earliestResolutionDate", () => {
+    const { resolutionDate, ...v1 } = validConfig;
+    const parsed = parseOracleConfig({ ...v1, earliestResolutionDate: resolutionDate });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.resolutionDate).toBe(resolutionDate);
+  });
 
+  it("allows more than two outcomes (up to 64)", () => {
+    expect(parseOracleConfig({ ...validConfig, potentialOutcomes: ["A", "B", "C", "Other"] }).success).toBe(true);
+    expect(parseOracleConfig({ ...validConfig, potentialOutcomes: ["A"] }).success).toBe(false);
+    expect(parseOracleConfig({ ...validConfig, potentialOutcomes: ["A", "a"] }).success).toBe(false);
+  });
+
+  it("requires exactly one source strategy for web", () => {
+    const output = parseOracleConfig({ ...validConfig, resolutionURLs: ["https://league.example.com/result"] });
     expect(output.success).toBe(false);
     if (output.success) return;
     expect(output.error.issues.map((issue) => issue.message).join(" ")).toContain("not both");
   });
 
-  it("normalizes AI drafts that include domains and URLs by keeping domains", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      resolutionURLs: ["https://league.example/result"],
-    });
+  it("rejects silent-refund wording", () => {
+    const output = parseOracleConfig({ ...validConfig, rules: ["Resolves No if the source is unavailable."] });
+    expect(output.success).toBe(false);
+  });
 
+  it("normalizes AI drafts that include domains and URLs by keeping domains", () => {
+    const output = evaluateOracleConfig({ ...validConfig, resolutionURLs: ["https://league.example.com/result"] });
     expect(output.status).toBe("valid");
     if (output.status !== "valid") return;
     expect(output.config.resolutionURLs).toEqual([]);
-    expect(output.config.dataSourceDomains).toEqual(validConfig.dataSourceDomains);
   });
 
-  it("rejects incomplete outcomes and invalid dates", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      potentialOutcomes: ["Yes"],
-      earliestResolutionDate: "06/01/2026",
-    });
-
-    expect(output.status).toBe("invalid");
-    expect(output.issues.join(" ")).toContain("exactly two outcomes");
-    expect(output.issues.join(" ")).toContain("YYYY-MM-DD");
+  it("infers tweet_proxy from a handle and returns lint warnings", () => {
+    const { kind: _kind, ...rest } = tweetConfig;
+    void _kind;
+    const output = evaluateOracleConfig({ ...rest, resolvePolicy: "owner", refundAfterSeconds: 0 });
+    expect(output.status).toBe("valid");
+    expect(output.config?.kind).toBe("tweet_proxy");
+    expect(output.config?.resolutionMode).toBe("event_before_deadline");
+    expect(output.warnings.join(" ")).toContain("refund window");
   });
 
-  it("accepts canonical ISO dates and rejects partial, localized, or impossible dates", () => {
-    expect(parseOracleConfig({ ...validConfig, earliestResolutionDate: "2099-12-26" }).success)
-      .toBe(true);
-
-    for (const earliestResolutionDate of ["2026-12-", "26/12/2026", "2026-02-31"]) {
-      const result = parseOracleConfig({ ...validConfig, earliestResolutionDate });
-
-      expect(result.success).toBe(false);
-      if (result.success) continue;
-      expect(result.error.issues.map((issue) => issue.message).join(" ")).toContain("YYYY-MM-DD");
+  it("rejects invalid dates", () => {
+    for (const resolutionDate of ["2026-12-", "26/12/2026", "2026-02-31", "2001-01-01"]) {
+      expect(parseOracleConfig({ ...validConfig, resolutionDate }).success, resolutionDate).toBe(false);
     }
+    expect(parseOracleConfig({ ...validConfig, resolutionDate: "2099-06-01T18:00:00Z" }).success).toBe(true);
   });
 
-  it("rejects resolution dates before today", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      earliestResolutionDate: "2000-01-01",
-    });
-
-    expect(output.status).toBe("invalid");
-    expect(output.issues.join(" ")).toContain("today or later");
-  });
-
-  it("accepts today's date for immediate resolution tests", () => {
-    expect(parseOracleConfig({ ...validConfig, earliestResolutionDate: utcDateOnly() }).success)
-      .toBe(true);
-  });
-
-  it("rejects a resolution date before an explicit ISO event date", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      title: "Will ChatGPT be #1 on 2099-06-30?",
-      description: "Resolve the chart position on 2099-06-30.",
-      rules: ["Use Apple's chart for 2099-06-30."],
-      dataSourceDomains: ["https://apps.apple.com/us/charts/iphone"],
-      earliestResolutionDate: "2099-06-30",
-    });
-
-    expect(output.status).toBe("invalid");
-    expect(output.issues.join(" ")).toContain("after the market event date");
-  });
-
-  it("does not treat archive or settlement deadlines as market event dates", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      title: "Will New York City record measurable snowfall on 2099-12-25?",
-      description: "Resolve whether Central Park records measurable snowfall on 2099-12-25.",
-      rules: [
-        "Use the measurement reported for calendar date 2099-12-25 local time.",
-        "If agencies revise their totals, use the final archived record as published by 2100-01-02 UTC to settle this market.",
-      ],
-      earliestResolutionDate: "2099-12-26",
-    });
-
-    expect(output.status).toBe("valid");
-  });
-
-  it("does not treat pushed-back resolution dates as market event dates", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      title: "Will ChatGPT be the #1 free iPhone app in the US App Store at 2099-06-30?",
-      description: "Resolve whether ChatGPT is ranked #1 on the US App Store free iPhone chart on 2099-06-30.",
-      rules: [
-        "Use the official Apple App Store chart for 2099-06-30.",
-        "If the chart is unavailable, use the earliest subsequent date with a published chart by 2099-07-08.",
-      ],
-      dataSourceDomains: ["apps.apple.com"],
-      earliestResolutionDate: "2099-07-08",
-    });
-
-    expect(output.status).toBe("valid");
-  });
-
-  it("normalizes source domains before deployment", () => {
-    const parsed = parseOracleConfig({
-      ...validConfig,
-      dataSourceDomains: ["https://www.apps.apple.com/us/charts/iphone"],
-    });
-
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-
-    expect(oracleConfigToDeploymentArgs(parsed.data)[5]).toEqual(["apps.apple.com"]);
-  });
-
-  it("rejects more than two outcomes", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      potentialOutcomes: ["Yes", "No", "Unknown"],
-    });
-
-    expect(output.status).toBe("invalid");
-    expect(output.issues.join(" ")).toContain("exactly two outcomes");
-  });
-
-  it("uses human-readable copy for required fields", () => {
-    const output = evaluateOracleConfig({});
-
-    expect(output.status).toBe("invalid");
-    const joined = output.issues.join(" | ");
-    expect(joined).toContain("A title is required.");
-    expect(joined).toContain("A description is required.");
-    expect(joined).toContain("At least one rule is required.");
-    expect(joined).toContain("Resolution date is required.");
-  });
-
-  it("flags missing sources with a single actionable message", () => {
-    const output = evaluateOracleConfig({
-      ...validConfig,
-      dataSourceDomains: [],
-      resolutionURLs: [],
-    });
-
-    expect(output.status).toBe("invalid");
-    expect(output.issues.join(" ")).toContain("Add at least one domain or URL.");
+  it("keeps the permissive draft quiet about missing fields", () => {
+    expect(parseOracleDraft({}).success).toBe(true);
+    expect(parseOracleDraft({ title: "x" }).success).toBe(true);
+    const malformed = parseOracleDraft({ resolutionDate: "not-a-date" });
+    expect(malformed.success).toBe(false);
+    const both = parseOracleDraft({ dataSourceDomains: ["a.example.com"], resolutionURLs: ["https://b.example.com/x"] });
+    expect(both.success).toBe(false);
   });
 });
 
-describe("oracle draft schema", () => {
-  it("accepts an empty draft (no spurious 'expected string, received undefined')", () => {
-    const result = parseOracleDraft({});
-    expect(result.success).toBe(true);
+describe("create_oracle params", () => {
+  it("maps a web config to snake_case params without owner", () => {
+    const parsed = parseOracleConfig({ ...validConfig, resolvePolicy: "anyone_after_grace", graceSeconds: 3600, allowAdminVoid: true, voidDelaySeconds: 86400 });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const { kind, params } = oracleConfigToCreateParams(parsed.data);
+    expect(kind).toBe("web");
+    expect(params.has("owner")).toBe(false);
+    expect(params.get("prediction_market_id")).toBe("42");
+    expect(params.get("data_source_domains")).toEqual(["league.example.com"]);
+    expect(params.has("resolution_urls")).toBe(false);
+    expect(params.get("resolution_date")).toBe("2099-06-01");
+    expect(params.get("resolve_policy")).toBe("anyone_after_grace");
+    expect(params.get("grace_seconds")).toBe(3600n);
+    expect(params.get("allow_admin_void")).toBe(true);
+    expect(params.get("void_delay_seconds")).toBe(86400n);
+    expect(params.get("refund_after_seconds")).toBe(BigInt(DEFAULT_REFUND_AFTER_SECONDS));
   });
 
-  it("accepts a partial draft with only the title populated", () => {
-    const result = parseOracleDraft({ title: "Will Team A win?" });
-    expect(result.success).toBe(true);
+  it("maps a tweet config and generates a market id when blank", () => {
+    const parsed = parseOracleConfig(tweetConfig);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    const { kind, params } = oracleConfigToCreateParams(parsed.data);
+    expect(kind).toBe("tweet_proxy");
+    expect(params.get("target_handle")).toBe("example");
+    expect(params.get("evidence_proxy_url")).toBe(tweetConfig.evidenceProxyUrl);
+    expect(params.get("no_event_outcome")).toBe("No");
+    expect(params.has("data_source_domains")).toBe(false);
+    expect(String(params.get("prediction_market_id"))).toMatch(/^io-/);
   });
 
-  it("rejects a whitespace-only title but allows undefined", () => {
-    expect(parseOracleDraft({ title: "   " }).success).toBe(false);
-    expect(parseOracleDraft({ title: undefined }).success).toBe(true);
-  });
-
-  it("accepts an empty earliestResolutionDate but rejects a malformed one", () => {
-    expect(parseOracleDraft({ earliestResolutionDate: "" }).success).toBe(true);
-    expect(parseOracleDraft({ earliestResolutionDate: "2099-12-26" }).success).toBe(true);
-
-    for (const earliestResolutionDate of ["06/01/2026", "2026-12-", "2026-02-31"]) {
-      const malformed = parseOracleDraft({ earliestResolutionDate });
-      expect(malformed.success).toBe(false);
-      if (malformed.success) continue;
-      expect(malformed.error.issues.map((issue) => issue.message).join(" ")).toContain("YYYY-MM-DD");
-    }
-  });
-
-  it("rejects a past draft resolution date", () => {
-    const result = parseOracleDraft({ earliestResolutionDate: "2000-01-01" });
-    expect(result.success).toBe(false);
-    if (result.success) return;
-    expect(result.error.issues.map((issue) => issue.message).join(" ")).toContain("today or a future");
-  });
-
-  it("rejects a draft resolution date before an explicit ISO event date", () => {
-    const result = parseOracleDraft({
-      title: "Will ChatGPT be #1 on 2099-06-30?",
-      earliestResolutionDate: "2099-06-30",
-    });
-
-    expect(result.success).toBe(false);
-    if (result.success) return;
-    expect(result.error.issues.map((issue) => issue.message).join(" ")).toContain("after the market event date");
-  });
-
-  it("rejects mixing populated domains and URLs in a draft", () => {
-    const result = parseOracleDraft({
-      dataSourceDomains: ["league.example"],
-      resolutionURLs: ["https://league.example/result"],
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it("rejects empty strings inside rules", () => {
-    const result = parseOracleDraft({ rules: ["", "   "] });
-    expect(result.success).toBe(false);
+  it("exports a kind-specific spec and a SourceCheck claim", () => {
+    const parsed = parseOracleConfig(validConfig);
+    if (!parsed.success) throw new Error("invalid");
+    const spec = oracleConfigToSpec(parsed.data);
+    expect(spec).not.toHaveProperty("targetHandle");
+    expect(sourceCheckClaim(parsed.data)).toContain("Outcomes: Yes / No.");
   });
 });

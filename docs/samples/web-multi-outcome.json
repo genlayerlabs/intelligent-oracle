@@ -1,0 +1,16 @@
+{
+  "kind": "web",
+  "title": "Which party wins the most seats in the 2027 Example national election?",
+  "description": "Resolves to the party with the most seats in the official final results.",
+  "potentialOutcomes": ["Party A", "Party B", "Party C", "Other"],
+  "rules": [
+    "The winner is the party with the most seats in the official final result published by the electoral authority.",
+    "A tie for the most seats resolves Other.",
+    "If no listed source shows the final seat count, the market stays undetermined."
+  ],
+  "dataSourceDomains": ["elections.example.gov", "apnews.com"],
+  "resolutionDate": "2027-10-15",
+  "resolutionMode": "not_before_date",
+  "resolvePolicy": "anyone",
+  "refundAfterSeconds": 1209600
+}

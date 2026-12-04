@@ -55,7 +55,9 @@ export function normalizeEvidenceUrlForDomains(
   if (!normalized.success) return normalized;
 
   const domains = allowedDomains.map(normalizeSourceDomain).filter(Boolean);
-  if (domains.length > 0 && !domains.includes(normalized.hostname)) {
+  // The v2 contract accepts an allowed domain or any of its subdomains.
+  const allowed = domains.some((domain) => normalized.hostname === domain || normalized.hostname.endsWith(`.${domain}`));
+  if (domains.length > 0 && !allowed) {
     return {
       success: false,
       error: `Evidence URL must use one of the configured domains: ${domains.join(", ")}.`,
@@ -63,4 +65,19 @@ export function normalizeEvidenceUrlForDomains(
   }
 
   return normalized;
+}
+
+const POST_URL = /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:[/?#].*)?$/i;
+
+/** Check a post permalink for a tweet_proxy oracle before sending (the contract re-checks). */
+export function normalizePostUrlForHandle(value: string, handle: string): EvidenceUrlResult {
+  const trimmed = value.trim();
+  const match = POST_URL.exec(trimmed);
+  if (!match) {
+    return { success: false, error: "Use a post permalink: https://x.com/<handle>/status/<id>." };
+  }
+  if (handle && match[1].toLowerCase() !== handle.replace(/^@/, "").toLowerCase()) {
+    return { success: false, error: `The post must be by @${handle.replace(/^@/, "")}.` };
+  }
+  return { success: true, url: trimmed, hostname: new URL(trimmed).hostname };
 }

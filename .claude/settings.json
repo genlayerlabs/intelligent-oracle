@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "FILE=$(jq -r '.tool_input.file_path'); if [[ \"$FILE\" == */intelligent-contracts/*.py ]]; then genvm-lint check \"$FILE\" 2>/dev/null || true; fi",
-            "timeout": 30,
+            "command": "FILE=$(jq -r '.tool_input.file_path'); if [[ \"$FILE\" == */intelligent-contracts/src/*.py ]]; then python3 \"${FILE%%/intelligent-contracts/*}/intelligent-contracts/build.py\" >/dev/null 2>&1 && for c in \"${FILE%%/intelligent-contracts/*}\"/intelligent-contracts/dist/*.py; do GENVM_REPO=genlayerlabs/genvm-manager GENVM_VERSION=v0.6.0-rc17 genvm-lint check \"$c\" 2>/dev/null; done || true; fi",
+            "timeout": 90,
             "statusMessage": "Linting GenLayer contract..."
           }
         ]

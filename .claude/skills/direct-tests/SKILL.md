@@ -10,97 +10,39 @@ allowed-tools:
 
 # Direct Mode Tests
 
-Use this skill for fast contract logic checks that do not need a live GenLayer network.
+Contract tests live in `tests/direct/` and run the built `intelligent-contracts/dist/` files
+on GenVM v0.6.0-rc17 with `genlayer-test` 0.30.2.
 
-This repo keeps Python contract tests in `test/`, not `tests/direct/`. The tests use the `genlayer-test` pytest plugin fixtures plus helpers in `test/tools/`.
-
-## Setup
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r test/requirements.txt -q
-```
-
-`test/requirements.txt` includes `genlayer-test`, which provides the `direct_*` pytest fixtures.
-
-## Running Tests
-
-Run all Python contract tests:
+## Setup and run
 
 ```bash
-python -m pytest test/ -v
+python3.12 -m venv .venv && . .venv/bin/activate
+python -m pip install -r tests/requirements.txt
+python3 intelligent-contracts/build.py
+python -m pytest -c tests/pytest.ini tests/direct
 ```
 
-Run one file or one scenario:
+The first run downloads the v0.6.0-rc17 runners (~1 GB) into `~/.cache/gltest-direct`.
+`conftest.py` defaults `GENVM_VERSION` to `v0.6.0-rc17`.
 
-```bash
-python -m pytest test/test_football_prediction_market_with_evidence_success.py -v
-python -m pytest test/test_football_prediction_market_with_evidence_success.py::test_name -v
-```
+## Fixtures (`tests/direct/conftest.py`)
 
-Always lint contracts first when contract files changed:
+- `env`: the VM with strict mocks, owner/alice/bob addresses, time warped to `NOW`,
+  `env.prompts` (every prompt the model saw), `env.deploys` (factory deploy messages).
+- `deploy_web(**overrides)`, `deploy_tweet(**overrides)`, `deploy_factory(kinds=None)`.
+- Helpers: `mock_page`, `mock_verdict`, `mock_post`, `post_id_at`, `kind_sources`,
+  `allow_another_contract(vm)`.
 
-```bash
-genvm-lint check intelligent-contracts/*.py
-```
+Shims, documented in `conftest.py`: the LLM mock returns raw text (the v0.6 SDK parses JSON
+itself); in-contract deploys are captured and `Salted.resolve` is patched; only one contract
+loads per VM unless `allow_another_contract` resets it.
 
-## Repo Fixtures And Helpers
+## Validator paths
 
-Existing tests use direct-mode fixtures such as:
+Direct mode runs the leader. To exercise the validator, use the helpers in
+`test_consensus.py` (replay the captured validator with the same or a different mock).
 
-```python
-def test_example(direct_vm, direct_deploy, direct_alice, tmp_path):
-    ...
-```
+## What to cover
 
-Common fixtures include `direct_vm`, `direct_deploy`, `direct_alice`, `direct_bob`, `direct_charlie`, `direct_owner`, and `direct_accounts`.
-
-Use `test/tools/contracts.py` for repo-specific helpers:
-
-- `ORACLE_CONTRACT_PATH`
-- `deploy_oracle_direct(...)`
-- `mock_oracle_resolution(...)`
-- `read_contract_source(...)`
-
-`deploy_oracle_direct(...)` rewrites the contract header to `py-genlayer-multi:test` for direct-mode compatibility. Prefer using that helper instead of duplicating deploy setup.
-
-## Mocking External Inputs
-
-For `gl.nondet.web.get()`:
-
-```python
-direct_vm.mock_web(r".*", {"status": 200, "body": b"<html>result</html>"})
-```
-
-For `gl.nondet.exec_prompt()`:
-
-```python
-direct_vm.mock_llm(
-    r".*",
-    json.dumps(
-        {
-            "valid_source": "true",
-            "event_has_occurred": "true",
-            "reasoning": "mocked direct-mode resolution",
-            "outcome": "Bayern Munich",
-        }
-    ),
-)
-```
-
-Reset mocks between scenarios when needed:
-
-```python
-direct_vm.clear_mocks()
-```
-
-## What To Test Here
-
-- Constructor validation for required fields, unique outcomes, and source mode exclusivity.
-- Evidence URL domain checks.
-- Resolution success, `UNDETERMINED`, `ERROR`, and revert paths.
-- Public view output shape consumed by the Next explorer.
-- Factory deployment behavior when it creates oracle contracts.
-
-Direct mode runs the leader path only. Use integration tests or a live Studio smoke test when validator consensus behavior is the thing being verified.
+Constructor validation, each kind's evidence rules, policies, attempt idempotency, error
+tags, void and expiry, outcome codes, multi-outcome markets, prompt fencing, factory kinds.

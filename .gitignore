@@ -192,3 +192,6 @@ yarn.lock
 .fleet
 .idea
 .gstack/
+
+# Built single-file contracts are committed (deploy artifacts; CI checks they match src/).
+!intelligent-contracts/dist/

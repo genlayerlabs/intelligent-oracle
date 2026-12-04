@@ -1,0 +1,19 @@
+{
+  "kind": "tweet_proxy",
+  "title": "Will @example announce a new product before 2027-06-01?",
+  "description": "Resolves on an original post by @example that announces a new product.",
+  "potentialOutcomes": ["Yes", "No"],
+  "rules": [
+    "Yes if an original post by @example, made after the anchor post, announces a new product by name.",
+    "Only original posts count; replies, reposts and quote posts do not.",
+    "No if no qualifying post exists before the deadline."
+  ],
+  "resolutionDate": "2027-06-01T00:00:00Z",
+  "resolutionMode": "event_before_deadline",
+  "noEventOutcome": "No",
+  "targetHandle": "@example",
+  "evidenceProxyUrl": "https://proxy.example/api/post?url={url}",
+  "noEventSentinel": "no-qualifying-post",
+  "resolvePolicy": "anyone",
+  "refundAfterSeconds": 1209600
+}

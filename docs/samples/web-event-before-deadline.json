@@ -1,0 +1,20 @@
+{
+  "kind": "web",
+  "title": "Will the Example Space Agency launch its lunar lander before 2027-09-30?",
+  "description": "Yes if the lander lifts off before the deadline, per the agency's launch page.",
+  "potentialOutcomes": ["Yes", "No"],
+  "rules": [
+    "Yes if the agency reports a lift-off of the lunar lander before 2027-09-30 00:00 UTC, even if the mission later fails.",
+    "No if no lift-off happened before the deadline.",
+    "If the listed page cannot be read, the market stays undetermined."
+  ],
+  "resolutionURLs": ["https://space.example.org/missions/lunar-lander/launch-status"],
+  "resolutionDate": "2027-09-30T00:00:00Z",
+  "resolutionMode": "event_before_deadline",
+  "noEventOutcome": "No",
+  "resolvePolicy": "anyone_after_grace",
+  "graceSeconds": 86400,
+  "allowAdminVoid": true,
+  "voidDelaySeconds": 86400,
+  "refundAfterSeconds": 1209600
+}

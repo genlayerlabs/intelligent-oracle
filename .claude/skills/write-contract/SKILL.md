@@ -12,141 +12,55 @@ allowed-tools:
 
 # Write Intelligent Contract
 
-Use this skill for changes under `intelligent-contracts/`.
+Use this skill for changes under `intelligent-contracts/`. Read
+`intelligent-contracts/README.md` (layout, build, kinds) and `CONTRACT_API.md` (the ABI) first.
 
-This repo has two GenLayer contracts:
+## Layout and build
 
-- `IntelligentOracle.py` stores prediction-market oracle config and resolves outcomes.
-- `IntelligentOracleFactory.py` is the registry/factory used by the Next API deploy route and the explorer.
+- Edit `intelligent-contracts/src/`, never `dist/` by hand.
+  - `_header.py`: the runner pin and **all** imports. `src/` modules have no imports of their own.
+  - `common/`: errors, text helpers, validation, consensus, and the `OracleBase` mixin (storage, policy, attempts, void, views).
+  - `kinds/<kind>.py`: `class IntelligentOracle(OracleBase, gl.contract.Contract)`, ending in `del OracleBase`.
+  - `factory.py`: `IntelligentOracleFactory`.
+- `python3 intelligent-contracts/build.py` regenerates `dist/`. Commit both. CI runs `build.py --check`.
+- One `Contract` subclass per built file.
 
-Always run:
+## Runner pin
+
+Every built file starts with:
+
+```python
+# { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
+
+```
+
+That is GenVM v0.6.0-rc17, which node v0.6.1 runs on Bradbury Phase 3 and Clarke. The blank
+line after it is required: GenVM parses every leading comment line as the header. Never use
+`py-genlayer:test`, `latest`, or an unpinned runner.
+
+## v0.6 SDK idioms used here
+
+- `import genlayer as gl`; `gl.contract.Contract`; storage types from `genlayer.storage`.
+- Nondeterminism: `gl.vm.run_nondet(leader_fn, validator_fn)`. The leader function must be a
+  named local `def` passed directly, or genvm-lint cannot see the nondet calls inside it.
+- Errors: raise through `_fail(TAG, msg)` with a tag from `common/errors.py`. Keep messages
+  stable: validators compare `[EXPECTED]` / `[EXTERNAL]` messages exactly, and tests and the
+  app read them. Document new ones in `VERDICTS_AND_ERRORS.md`.
+- Time: `_tx_now()` (from `gl.message.datetime`), never wall-clock time.
+- Prompts: creator/caller text through `_data_json`, fetched text through `_fence_untrusted`.
+
+## ABI
+
+`CONTRACT_API.md` is the contract with the app, `scripts/deploy.ts`, `public/skill.md` and
+keepers. Any ABI change updates it, the app, the tests and the deploy script
+together. Storage layout: append new fields only.
+
+## Verify
 
 ```bash
-genvm-lint check intelligent-contracts/*.py
-python -m pytest test/ -v
-```
-
-## Repo Contracts
-
-Preserve the public ABI consumed by the app:
-
-- Registry `__init__(intelligent_oracle_code: str)`
-- Registry `create_new_prediction_market(...)`
-- Registry `get_contract_addresses()`
-- Oracle `__init__(prediction_market_id, title, description, potential_outcomes, rules, data_source_domains, resolution_urls, earliest_resolution_date)`
-- Oracle `resolve(evidence_url: str = "")`
-- Oracle `get_dict()`
-- Oracle `get_status()`
-
-If any of these change, update all of:
-
-- `src/app/api/bridge/deploy-intelligent-oracle/route.ts`
-- `src/lib/genlayer-client.ts`
-- `src/lib/genlayer-hooks.ts`
-- `scripts/deploy.ts`
-- Python tests under `test/`
-
-## Contract Header
-
-Production contracts use:
-
-```python
-# { "Depends": "py-genlayer:test" }
-```
-
-Direct-mode tests may rewrite that header through `test/tools/contracts.py`. Do not change test helper behavior unless the direct-mode runner requires it.
-
-## Storage Rules
-
-- Declare persistent fields as class-level annotations.
-- Use GenLayer storage types such as `DynArray` and `TreeMap`.
-- Do not persist raw Python `list` or `dict` fields.
-- Store enum-like values as strings.
-- Append to `DynArray` values instead of assigning Python arrays.
-- Preserve storage order for already deployed contracts unless the user explicitly accepts a migration.
-
-Example:
-
-```python
-class IntelligentOracle(gl.Contract):
-    prediction_market_id: str
-    potential_outcomes: DynArray[str]
-    creator: Address
-
-    def __init__(self, prediction_market_id: str, potential_outcomes: list[str]):
-        self.prediction_market_id = prediction_market_id
-        for outcome in potential_outcomes:
-            self.potential_outcomes.append(outcome.strip())
-        self.creator = gl.message.sender_address
-```
-
-## Oracle Validation Rules
-
-Keep validation aligned with the TypeScript `OracleConfig` schema:
-
-- Required `predictionMarketId`, `title`, `description`, `rules`, and `earliestResolutionDate`.
-- At least two unique `potentialOutcomes`.
-- Exactly one source mode: either `dataSourceDomains` or `resolutionURLs`.
-- Evidence URLs must match configured domains when the oracle uses evidence mode.
-- Resolution URLs mode must not accept a caller-provided evidence URL.
-
-## Non-Determinism And Consensus
-
-Use deterministic code outside nondeterministic blocks. For web and AI calls inside `resolve`, keep nondeterminism behind GenLayer APIs:
-
-- `gl.nondet.web.get(...)`
-- `gl.nondet.exec_prompt(...)`
-- `gl.eq_principle.prompt_comparative(...)` or a custom validator if comparison needs stricter control
-
-Do not move contract AI calls to the root Next API or AI SDK. The migration policy is:
-
-- Non-contract assistant/chat AI uses AI SDK and OpenRouter.
-- Contract resolution AI stays inside GenLayer contracts.
-
-## LLM Output Handling
-
-LLM responses must be parsed defensively. Keep JSON extraction narrow and tolerate wrappers, but fail safely:
-
-```python
-def _parse_json_dict(json_str: str) -> dict:
-    if isinstance(json_str, dict):
-        return json_str
-
-    first_brace = json_str.find("{")
-    last_brace = json_str.rfind("}")
-    if first_brace == -1 or last_brace == -1:
-        return {}
-    json_str = json_str[first_brace : last_brace + 1]
-    json_str = re.sub(r",(?!\s*?[\{\[\"\'\w])", "", json_str)
-    return json.loads(json_str)
-```
-
-When changing prompts, keep outputs valid JSON and keep the `outcome` field constrained to one of the configured outcomes, `UNDETERMINED`, or `ERROR`.
-
-## Error Behavior
-
-Use `gl.vm.UserError` for expected contract-level reverts. Keep error messages stable when tests or UI may inspect them.
-
-Important existing states:
-
-- `Active`
-- `Resolved`
-- `Error`
-
-## Test Expectations
-
-Add or update direct-mode pytest coverage for:
-
-- Constructor validation.
-- Valid and invalid source modes.
-- Resolution success with predefined `resolution_urls`.
-- Resolution success with evidence URL mode.
-- Bad evidence domain.
-- Unexpected outcome and error status.
-- Public `get_dict()` response shape.
-
-Run root verification after contract changes when TypeScript integrations may be affected:
-
-```bash
-npm run check
+python3 intelligent-contracts/build.py
+GENVM_REPO=genlayerlabs/genvm-manager GENVM_VERSION=v0.6.0-rc17 \
+  genvm-lint check intelligent-contracts/dist/<File>.py    # genvm-linter==0.11.1rc2
+python -m pytest -c tests/pytest.ini tests/direct
+cd scripts && NETWORK=testnetBradbury npm run load-check   # real GenVM, no transaction
 ```
