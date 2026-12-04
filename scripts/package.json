@@ -2,7 +2,7 @@
   "name": "intelligent-oracle-deploy",
   "version": "0.0.0",
   "private": true,
-  "description": "Factory deployment scripts for the Intelligent Oracle (genlayer-js).",
+  "description": "Deploy and load-check the Intelligent Oracle v2 factory (genlayer-js).",
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^25.6.0",
@@ -11,9 +11,11 @@
   },
   "dependencies": {
     "dotenv": "^17.4.2",
-    "genlayer-js": "^1.1.8"
+    "genlayer-js": "2.2.0"
   },
   "scripts": {
-    "deploy": "tsx deploy.ts"
+    "deploy": "tsx deploy.ts deploy",
+    "load-check": "tsx deploy.ts load-check",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   }
 }
