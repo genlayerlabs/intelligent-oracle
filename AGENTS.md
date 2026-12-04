@@ -14,7 +14,7 @@ This repo is a single root Next.js App Router application for creating and monit
   - `/docs`
   - `/api/chat`
 - `src/components` contains React UI components for the public landing/docs pages, wizard, and explorer.
-- `src/lib` contains shared validation, AI message parsing, GenLayer client hooks, transaction normalization, and display helpers.
+- `src/lib` contains shared validation, AI message parsing, GenLayer client hooks, the market lint (`src/lib/lint`), and display helpers.
 - `intelligent-contracts/` contains the Intelligent Oracle v2 contracts: edit `src/`, then run `build.py` to regenerate the committed `dist/` files. ABI: `intelligent-contracts/CONTRACT_API.md`.
 - `scripts/` is a separate npm package for factory deployment. Keep it separate from root app commands unless the user explicitly wants to deploy.
 - `tests/direct/` contains Python direct-mode contract tests (genlayer-test, GenVM v0.6.0-rc17).
@@ -74,13 +74,13 @@ None for GenLayer app writes. Users sign create and resolution transactions from
 
 Browser env vars:
 
-- `NEXT_PUBLIC_GENLAYER_RPC_URL`
-- `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS`
-- `NEXT_PUBLIC_PRIVY_APP_ID`
-- `NEXT_PUBLIC_PRIVY_CLIENT_ID` (optional)
-- `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`
+- `NEXT_PUBLIC_GENLAYER_NETWORK` (`studionet` default, `testnetBradbury`, `testnetClarke`, `localnet`)
+- `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (default network; `NEXT_PUBLIC_IC_REGISTRY_ADDRESS` is a legacy alias)
+- `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` and `..._SOURCE_CHECK_ADDRESS` (optional, per network)
+- `NEXT_PUBLIC_GENLAYER_RPC_URL`, `NEXT_PUBLIC_GENLAYER_READ_RPC_URL`, `NEXT_PUBLIC_{BRADBURY,CLARKE}_READ_RPC_URL`, `NEXT_PUBLIC_LOCALNET_RPC_URL` (optional overrides)
+- `NEXT_PUBLIC_PRIVY_APP_ID`, `NEXT_PUBLIC_PRIVY_CLIENT_ID` (optional)
 
-`NEXT_PUBLIC_IC_REGISTRY_ADDRESS` is a legacy fallback during migration. Hosted Studio defaults to `https://studio.genlayer.com/api`. If using local Studio, update the browser GenLayer RPC env var.
+Server-only `EVIDENCE_PROXY_URL_TEMPLATE` (optional) is the default evidence proxy the assistant suggests for posts on X. Network config lives in `src/lib/genlayer-config.ts`. Reads go to the node RPC (testnets: through `/api/genlayer-rpc/[network]`, a read-only method allowlist); writes go through the wallet with estimated fees.
 
 ## AI And GenLayer Boundaries
 
@@ -90,7 +90,7 @@ Browser env vars:
 
 ## Contract ABI Caution
 
-The public ABI is documented in `intelligent-contracts/CONTRACT_API.md`; the app, `scripts/deploy.ts`, `public/skill.md` and keepers depend on it. The app still calls the v1 subset (`create_new_prediction_market`, `get_contract_addresses`, `resolve`, `get_dict`, `get_status`), which v2 keeps.
+The public ABI is documented in `intelligent-contracts/CONTRACT_API.md`; the app, `scripts/deploy.ts`, `public/skill.md` and keepers depend on it. The app calls `create_oracle`, `get_contract_addresses`, `get_oracle_count`/`get_oracle`, `get_dict`, `get_attempt_count`/`get_attempt`, `resolve_with_attempt`, `expire`, `announce_void`/`cancel_void`/`execute_void` and `set_anchor` (see `src/lib/use-genlayer.ts`). Contract validation limits are mirrored in `src/lib/lint/constants.ts`; keep them in step.
 
 If any of these change, update the GenLayer hooks, deploy script, and Python tests together.
 
@@ -119,3 +119,21 @@ The Market Draft panel in `src/components/wizard/wizard-page.tsx` has rules that
 ## Conventions
 
 Use conventional commit prefixes: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

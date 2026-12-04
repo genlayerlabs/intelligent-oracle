@@ -1,6 +1,38 @@
 {
-  "factoryAddress": "0x4E763eE8012771846270ba88d6eBABeE29a8DD08",
-  "rpcUrl": "https://studio.genlayer.com/api",
-  "chain": "studionet",
-  "updatedAt": "2026-06-01"
+  "contractVersion": "2.0.0",
+  "defaultNetwork": "studionet",
+  "networks": {
+    "studionet": {
+      "label": "Studio",
+      "chainId": 61999,
+      "rpcUrl": "https://studio.genlayer.com/api",
+      "readRpcUrl": "https://studio.genlayer.com/api",
+      "factoryAddress": null,
+      "sourceCheckAddress": null
+    },
+    "testnetBradbury": {
+      "label": "Testnet Bradbury",
+      "chainId": 4221,
+      "rpcUrl": "https://rpc.testnet-chain.genlayer.com",
+      "readRpcUrl": "https://rpc.bradbury.genlayer.com",
+      "factoryAddress": null,
+      "sourceCheckAddress": null
+    },
+    "testnetClarke": {
+      "label": "Testnet Clarke",
+      "chainId": 4221,
+      "rpcUrl": "https://rpc.testnet-chain.genlayer.com",
+      "readRpcUrl": null,
+      "factoryAddress": null,
+      "sourceCheckAddress": null
+    }
+  },
+  "legacy": {
+    "contractVersion": "1",
+    "chain": "studionet",
+    "rpcUrl": "https://studio.genlayer.com/api",
+    "factoryAddress": "0x4E763eE8012771846270ba88d6eBABeE29a8DD08",
+    "note": "v1 factory (binary outcomes, create_oracle(config)). Not compatible with this app."
+  },
+  "updatedAt": "2026-12-04"
 }
