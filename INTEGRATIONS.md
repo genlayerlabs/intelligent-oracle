@@ -15,7 +15,7 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Cadence**: per page view / per action; receipt polling every 3 s, up to 200 retries (~10 min) per write
 - **We consume**: `gen_call` reads (`get_dict`, `get_attempt_count`, `get_attempt`, factory `get_contract_addresses` / `get_oracle_count` / `get_oracle`, SourceCheck `get_verdict`), fee estimates, transaction receipts (`waitUntil: "decided"`)
 - **Degrades**: no read URL for the network → UI shows "No GenLayer node RPC is configured for <network> reads." and every read/write throws; RPC errors surface as the hook's `lastError`
-- **Code**: `src/lib/genlayer-config.ts:145 (getNetworkConfig)`, `src/lib/genlayer-config.ts:202 (getBrowserReadEndpoint)`, `src/lib/use-genlayer.ts:165 (readClient)`, `src/lib/use-genlayer.ts:239 (waitForTransactionReceipt)`
+- **Code**: `src/lib/genlayer-config.ts:145 (getNetworkConfig)`, `src/lib/genlayer-config.ts:202 (getBrowserReadEndpoint)`, `src/lib/use-genlayer.ts:170 (readClient)`, `src/lib/use-genlayer.ts:242 (waitForTransactionReceipt)`
 
 ### GenLayer chain RPC, writes via the user's wallet (GenLayer network, per network)
 - **App**: web app
@@ -25,8 +25,8 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Endpoint**: `network.writeRpcUrl` — `genlayer-js/chains` default per network; `NEXT_PUBLIC_LOCALNET_RPC_URL` for localnet; `NEXT_PUBLIC_GENLAYER_RPC_URL` overrides the default network. The wallet is asked to add/switch to that chain
 - **Cadence**: per user action (create oracle, resolve, void lifecycle, SourceCheck)
 - **We consume**: tx hash; outcome read back through the read RPC
-- **Degrades**: localhost RPC on a public origin → hard error telling the deployer to set `NEXT_PUBLIC_GENLAYER_RPC_URL`; wallet cannot reach RPC → re-adds the chain once, then errors; fee estimation "method not found" → sends without fees; node cannot simulate the call ("Internal error", the public Bradbury node on web/LLM writes) → the fee policy's default budget; `create_oracle` estimate without a message allocation (Bradbury's `gen_call` reports no fee accounting) → adds a deploy-message allocation (~2 GEN budget, unused part refunded); simulated revert → surfaced as the contract's tagged message; testnet receipt `txExecutionResultName` other than `FINISHED_WITH_RETURN` → error (no revert text on testnets)
-- **Code**: `src/lib/use-genlayer.ts:189 (getWriteClient)`, `src/lib/use-genlayer.ts:210 (sendWrite)`, `src/lib/use-genlayer.ts:105 (feesFor)`, `src/lib/write-fees.ts:56 (estimateWriteFees)`, `src/lib/write-fees.ts:92 (failedExecution)`, `src/lib/wallet-rpc.ts:122 (assertPublicRpcConfiguration)`, `src/lib/wallet-rpc.ts:128 (assertWalletRpcReachable)`
+- **Degrades**: localhost RPC on a public origin → hard error telling the deployer to set `NEXT_PUBLIC_GENLAYER_RPC_URL`; wallet cannot reach RPC → re-adds the chain once, then errors; fee estimation "method not found" → sends without fees; node cannot simulate the call ("Internal error", the public Bradbury node on web/LLM writes) or its own web request failed (e.g. `SENDING_REQUEST` to publish.x.com) → the fee policy's default budget; any other simulated revert on a testnet (no reason given) → readable error, nothing sent; `create_oracle` estimate without a message allocation (Bradbury's `gen_call` reports no fee accounting) → adds a deploy-message allocation (~2 GEN budget, unused part refunded); simulated revert → surfaced as the contract's tagged message; LEADER_TIMEOUT / VALIDATORS_TIMEOUT → keeps waiting up to 10 min while the round rotates; testnet receipt `txExecutionResultName` other than `FINISHED_WITH_RETURN` → error with the tagged revert decoded from `eqBlocksOutputs`
+- **Code**: `src/lib/use-genlayer.ts:194 (getWriteClient)`, `src/lib/use-genlayer.ts:215 (sendWrite)`, `src/lib/use-genlayer.ts:105 (feesFor)`, `src/lib/write-fees.ts:67 (estimateWriteFees)`, `src/lib/write-fees.ts:117 (waitForDecision)`, `src/lib/write-fees.ts:150 (failedExecution)`, `src/lib/wallet-rpc.ts:122 (assertPublicRpcConfiguration)`, `src/lib/wallet-rpc.ts:128 (assertWalletRpcReachable)`
 
 ### GenLayer node RPC, server-side proxy upstream
 - **App**: web app (route `/api/genlayer-rpc/[network]`)
@@ -77,11 +77,11 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Direction**: read
 - **Transport**: HTTP REST via GenVM `gl.nondet.web.render` / `gl.nondet.web.get`
 - **Auth**: none
-- **Endpoint**: `web` kind: each oracle's `resolution_urls` / evidence URL, rendered as text (wait 10 s). `tweet_proxy` kind: the oracle's `evidence_proxy_url` template with `{url}` replaced by the URL-encoded post permalink. The app suggests a default template from `EVIDENCE_PROXY_URL_TEMPLATE` (assistant prompt only; never fetched by the app)
+- **Endpoint**: `web` kind: each oracle's `resolution_urls` / evidence URL, rendered as text (wait 10 s). `tweet_proxy` kind: the oracle's `evidence_proxy_url` template with `{url}` replaced by the URL-encoded post permalink. The reply must be HTTP 200 and name the author's handle; X's public oEmbed endpoint `https://publish.x.com/oembed?url={url}` has that shape (verified live on Bradbury, `docs/verification.md`). The app suggests a default template from `EVIDENCE_PROXY_URL_TEMPLATE` (assistant prompt only; never fetched by the app)
 - **Cadence**: per `resolve_with_attempt` transaction, by every validator
 - **We consume**: page text / proxy response, judged by the validator LLM
-- **Degrades**: fetch failure → attempt recorded as an error verdict; resolving again is allowed (see `intelligent-contracts/VERDICTS_AND_ERRORS.md`)
-- **Code**: `intelligent-contracts/src/kinds/web.py:189`, `intelligent-contracts/src/kinds/tweet_proxy.py:170`, `src/app/api/chat/route.ts:71`
+- **Degrades**: `web`: an unreadable page is passed to aggregation as unavailable; every page failing reverts `[EXTERNAL]`/`[TRANSIENT]`. `tweet_proxy`: network failure, non-200 or empty reply reverts `[TRANSIENT]`; a reply that does not name the target handle reverts `[EXTERNAL]`. A reverted attempt records nothing and its key stays free (see `intelligent-contracts/VERDICTS_AND_ERRORS.md`)
+- **Code**: `intelligent-contracts/src/kinds/web.py:189`, `intelligent-contracts/src/kinds/tweet_proxy.py:180`, `src/app/api/chat/route.ts:71`
 
 ### GenLayer RPC, deploy script
 - **App**: deploy script
@@ -117,7 +117,7 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Address source of truth**: env only — factory per network in `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS`, with `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (legacy alias `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`) for the default network; SourceCheck in `NEXT_PUBLIC_*_SOURCE_CHECK_ADDRESS`. No deployments file. Oracle addresses come from the factory at runtime and are cached in browser storage
 - **Signing**: the app never holds a key (user wallet); the deploy script signs with `PRIVATE_KEY`
 - **SDK**: `genlayer-js` (app `^2.2.0`, script `2.2.0`), `viem`, `wagmi`
-- **Code**: `src/lib/genlayer-config.ts:121 (factoryValue)`, `src/lib/use-genlayer.ts:337 (create_oracle)`, `src/lib/use-genlayer.ts:391 (resolveOracle)`, `src/lib/use-genlayer.ts:400 (callOracle)`, `src/lib/use-genlayer.ts:406 (readSourceVerdict)`, `intelligent-contracts/src/common/oracle_base.py:170`
+- **Code**: `src/lib/genlayer-config.ts:121 (factoryValue)`, `src/lib/use-genlayer.ts:340 (create_oracle)`, `src/lib/use-genlayer.ts:394 (resolveOracle)`, `src/lib/use-genlayer.ts:403 (callOracle)`, `src/lib/use-genlayer.ts:409 (readSourceVerdict)`, `intelligent-contracts/src/common/oracle_base.py:170`
 
 ## Environment variables
 
@@ -151,4 +151,4 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - No analytics, email or webhooks out. No scheduled jobs (`vercel.json` has no crons; CI only lints and tests contracts).
 - The web app never fetches market source pages itself; only validators do.
 
-<!-- scanned: d42c500 2026-12-04 -->
+<!-- scanned: 2026-12-04 -->

@@ -1,5 +1,52 @@
 # Live verification
 
+## 2026-12-04 — Testnet Bradbury, `tweet_proxy` kind
+
+Same factory (`0x167D709A7Ff5c821e340086579609ccE49C6e2f4`), sender and app code path as the
+`web` run below. Spent 4.02 GEN, of which 4.00 GEN were the two create transactions' deploy
+message allocations (the unused part is refunded).
+
+- **Evidence proxy**: X's public oEmbed endpoint, `https://publish.x.com/oembed?url={url}`. It
+  answers HTTP 200 with JSON holding the author (`author_name`, `author_url`) and the post
+  text (`html`), and HTTP 404 for a post that does not exist. It is live, not an immutable
+  snapshot: a deleted post stops resolving.
+- **Market** (both oracles): "Did @vercel announce react-tweet in an original post?", outcomes
+  `Yes` / `No`, `target_handle` `vercel`, `event_before_deadline` with deadline 2026-12-31,
+  `no_event_outcome` `No`, `no_event_sentinel` `no-qualifying-post`, `anchor_required`
+  false, `resolve_policy` `anyone`, `refund_after_seconds` 86400.
+
+| Step | Tx | Result | Latency |
+|---|---|---|---|
+| `create_oracle("tweet_proxy", …)` A | `0x4bf5bfa255ccea766c42afdfd4554a08da63667ece62acd9c875ecc7834a8f6c` | `FINISHED_WITH_RETURN`; oracle A = `0x28FC158F1651B4C37d31D843AEC7207Af92960FE` | ACCEPTED 34 s; child live 31 min after submit |
+| `create_oracle("tweet_proxy", …)` B | `0x6cbd864720f7ceff8caa0de3893093c4f3246a85e071254a56ed01f2d2ad11fc` | oracle B = `0x5d4d9A650329D86A91F50A3a105115901ee15e1D` | ACCEPTED 36 s; child live 31 min after submit |
+| A: resolve with a post that does not exist (`…/vercel/status/1683920951807971328`) | `0x9d53d2c92e7f3cebd789375183acce10ad48a6193edf4b1b087d1002f4950ff6` | `FINISHED_WITH_ERROR`, 5/5 validators agree; `eqBlocksOutputs` = `[TRANSIENT] evidence proxy returned HTTP 404`. Status stays `Active`, `attempt_count` 0: the key stays free, retryable | ACCEPTED 20 s |
+| A: resolve with the announcement (`https://x.com/vercel/status/1683920951807971329`) | `0x9796d83a1a3a9427300f5cd088abca4e74e98dffe8c0da26b8715850ff66adeb` | **Resolved `Yes`**, `get_outcome_code()` = **1**. Reasoning: "The captured post is an original announcement by @vercel that opens with 'Introducing `react-tweet`:' …" | round 1 LEADER_TIMEOUT after 8 s, ACCEPTED in round 2, 45 s after submit |
+| A: retry, same attempt key | `0xa2d2a3ca27085c342b68dd833c4e0a4cc242a35fe144dfcf5cbfd0ada1e92151` | no-op: still Resolved / `Yes`, `attempt_count` stays 1 | ACCEPTED 16 s |
+| B: resolve with another account's post under the target handle (`https://x.com/vercel/status/1585841080431321088`, a post by @elonmusk) | `0x8e4ddabf750e82a73fc71cc9d753b9edea731a340b0b3bd130c9a53f1a493261` | `UNDETERMINED` (status `Active`, attempt 0 recorded): "The captured post is by Elon Musk, not @vercel …" | ACCEPTED 30 s |
+| B: `no_event_sentinel` before the deadline | none | the node's fee simulation reverts (the node gives no reason; the rule is `No-event resolution is only valid at or after the deadline.`); nothing sent, no cost | — |
+
+What this run found, fixed in this branch:
+
+- **The permalink's handle proves nothing.** X (and oEmbed) serve a post under any handle in
+  its URL, so `x.com/vercel/status/<another account's post>` passes the contract's handle
+  check. Here the model caught it because the rules said "A post by any other account does
+  not count". The kind now requires the proxy reply to name `target_handle` (else
+  `[EXTERNAL]`, before the model is asked) and tells the model to accept only a post the
+  text shows was written by that account.
+- **The public node cannot reach publish.x.com.** Its fee simulation failed with
+  `SENDING_REQUEST` while the validators fetched the page. The app refused to send. It now
+  falls back to the fee policy's default budget when the simulating node's web request
+  failed; a revert from the contract itself still blocks.
+- **LEADER_TIMEOUT counts as decided in genlayer-js.** The app returned after round 1 timed
+  out and reported success while the resolve was still running. It now keeps waiting
+  through LEADER_TIMEOUT / VALIDATORS_TIMEOUT (up to 10 min) and never reports one as success.
+- **Testnet receipts carry the revert.** `eqBlocksOutputs` holds the tagged message; the app
+  shows it instead of "finished with an error".
+
+The deployed factory still serves the earlier `tweet_proxy` source. The factory owner updates
+it with `set_kind("tweet_proxy", dist/IntelligentOracleTweetProxy.py)`; oracles created
+before that keep the old code.
+
 ## 2026-12-04 — Testnet Bradbury (Phase 3), v2 factory, app write path
 
 - **Factory**: `0x167D709A7Ff5c821e340086579609ccE49C6e2f4` (v2, minified `dist/`), deployed by
@@ -102,4 +149,4 @@ Notes:
   passed" on Studio means today's date (00:00 UTC).
 - The `void_cancelled` admin-log entry repeats the announcement's reason (contract
   behaviour, harmless).
-- Not covered: Clarke, `tweet_proxy` resolution, `expire` (Bradbury: see above).
+- Not covered: Clarke and `expire`. `tweet_proxy` on Bradbury: see the top of this file.
