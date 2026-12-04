@@ -20,7 +20,7 @@ from genlayer.types import Address, u32, u64
 # ===== src/common/errors.py =====
 
 # ---------------------------------------------------------------------------
-# Error taxonomy (see docs/VERDICTS_AND_ERRORS.md)
+# Error taxonomy (see intelligent-contracts/VERDICTS_AND_ERRORS.md)
 #
 # Every revert message starts with one of these tags. The tag tells validators how to
 # compare a failing leader with their own run, and tells callers whether to retry:
