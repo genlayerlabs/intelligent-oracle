@@ -36,9 +36,14 @@ def test_constructor_stores_kinds_and_owner(env, deploy_factory):
     assert factory.get_oracle_count() == 0
 
 
-def test_constructor_needs_a_kind(env, deploy_factory):
-    with env.vm.expect_revert("At least one oracle kind"):
-        deploy_factory({})
+def test_constructor_accepts_no_kinds_then_add_kind(env, deploy_factory):
+    factory = deploy_factory({})
+    assert factory.get_kinds() == []
+    with env.vm.expect_revert("Unknown kind"):
+        factory.create_oracle("web", WEB_PARAMS)
+    factory.add_kind("web", kind_sources()["web"])
+    factory.create_oracle("web", WEB_PARAMS)
+    assert factory.get_oracle_count() == 1
 
 
 def test_kind_management_is_owner_only(env, deploy_factory):
