@@ -1,0 +1,65 @@
+name: Contracts
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "intelligent-contracts/**"
+      - "tests/**"
+      - ".github/workflows/contracts.yml"
+  pull_request:
+    paths:
+      - "intelligent-contracts/**"
+      - "tests/**"
+      - ".github/workflows/contracts.yml"
+
+permissions:
+  contents: read
+
+env:
+  # GenVM that node v0.6.1 runs on Bradbury Phase 3 and Clarke. The contracts pin its
+  # py-genlayer runner (kzybg95x…); both tools load that exact runner from this release.
+  GENVM_VERSION: v0.6.0-rc17
+  GENVM_REPO: genlayerlabs/genvm-manager
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+
+      - name: Cache GenVM runners
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/gltest-direct
+            ~/.cache/genvm-linter
+          key: genvm-${{ env.GENVM_VERSION }}
+
+      - name: Install
+        run: |
+          python -m pip install -r tests/requirements.txt
+          python -m pip install "genvm-linter==0.11.1rc2"
+
+      - name: dist/ is built from src/
+        run: python intelligent-contracts/build.py --check
+
+      - name: GenVM lint and validate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for contract in intelligent-contracts/dist/*.py; do
+            genvm-lint check "$contract"
+          done
+
+      - name: Direct-mode tests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python -m pytest -c tests/pytest.ini tests/direct
