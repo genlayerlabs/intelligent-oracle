@@ -22,8 +22,8 @@ class IntelligentOracleFactory(gl.contract.Contract):
     oracle_market_ids: DynArray[str]
 
     def __init__(self, kinds: dict[str, str] = {}):
-        # Kinds may also be added later with add_kind. Testnet transactions carry at most
-        # ~64 KB of payload, so a deploy script adds them one per transaction.
+        # Kinds may also be added later with add_kind. A Bradbury transaction is capped at
+        # 32M gas (about 40 KB of payload), so a deploy script adds them one per transaction.
         _require(isinstance(kinds, dict), "kinds must be a dict of kind name to source.")
         self.owner = gl.message.sender_address
         for kind in sorted(kinds.keys()):

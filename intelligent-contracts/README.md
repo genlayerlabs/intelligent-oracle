@@ -69,6 +69,10 @@ factory cannot hold as a string and which nothing here needs; separate hand-main
 would duplicate about 80% of the code per kind.
 
 `dist/` is committed so the deployed bytes are reviewable. CI fails if it does not match `src/`.
+`dist/` is minified (`python-minifier`, in `tests/requirements.txt`): on Bradbury the
+`create_oracle` deploy message (kind code + market kwargs) must fit in 30,600 bytes, so the
+commented ~36 KB kinds could not be created. Read `src/` for the commented code. See
+`CONTRACT_API.md` for the limits.
 
 ### Adding a kind
 
@@ -106,7 +110,7 @@ NETWORK=testnetBradbury npm run load-check     # no key, no transaction
 NETWORK=testnetBradbury PRIVATE_KEY=0x... npm run deploy
 ```
 
-`deploy` deploys the factory, adds each kind in its own transaction (a testnet call carries
-at most ~64 KB), verifies `get_kinds()`, and writes `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` to
+`deploy` deploys the factory, adds each kind in its own transaction (a Bradbury transaction
+is capped at 32M gas, about 40 KB of payload), verifies `get_kinds()`, and writes the network's `NEXT_PUBLIC_<NETWORK>_FACTORY_ADDRESS` to
 the app's `.env.local`. Networks: `studionet` (default; ephemeral key allowed), `localnet`,
 `testnetBradbury`, `testnetClarke`.

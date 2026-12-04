@@ -59,7 +59,7 @@ The deploy script reads:
 - `scripts/.env` `NETWORK`, `PRIVATE_KEY`, optional `RPC_URL` and `GENLAYER_RPC`
 - `intelligent-contracts/dist/IntelligentOracleFactory.py` and each kind in `dist/`
 
-The script writes `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` to the root `.env.local`.
+The script writes the network's `NEXT_PUBLIC_<NETWORK>_FACTORY_ADDRESS` (e.g. `NEXT_PUBLIC_BRADBURY_FACTORY_ADDRESS`) to the root `.env.local`.
 
 ## Direct CLI Deployment
 

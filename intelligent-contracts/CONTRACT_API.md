@@ -27,9 +27,18 @@ afterwards.
 |---|---|---|
 | `kinds` | `dict[str, str]` | kind name → oracle source. Optional (default `{}`). The deployer becomes the factory owner |
 
-A testnet call carries at most 131072 hex characters of calldata (about 64 KB). The factory
-source plus one kind fits; the factory plus all kinds does not. `scripts/deploy.ts`
-deploys the factory empty and adds each kind with `add_kind`.
+A Bradbury transaction is capped at 32M gas. The consensus contract stores the calldata, at
+about 790 gas a byte, so one call carries roughly 40 KB (measured 2026-12-04: a 39.8 KB
+`add_kind` estimates at 31.6M gas, a 40.9 KB one reverts with empty data). The factory plus
+all kinds does not fit; `scripts/deploy.ts` deploys the factory empty and adds each kind with
+`add_kind`.
+
+The tighter cap is on `create_oracle`: GenVM gives one transaction **30,600 bytes** for the
+messages it emits, and the child deploy message carries the kind's code plus the market's
+kwargs. `build.py` minifies `dist/` (web kind ~27 KB) so a market's kwargs get about 2.5 KB
+(title, description, outcomes, rules, URLs together). A larger market fails at the fee
+estimate (`gen_call`) with `consume_message_fee: insufficient funds`, bucket
+`submitted_messages`; nothing is sent.
 
 ### Write methods
 

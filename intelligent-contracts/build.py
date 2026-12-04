@@ -11,6 +11,15 @@ src/common/ and is inlined into each target here, in a fixed order, under one he
 
 Rules for src/ modules: no imports (the header in src/_header.py has them all); a line
 ending in "# build:strip" is dropped from the output.
+
+dist/ is minified (python-minifier, pinned in tests/requirements.txt): comments, docstrings
+and blank lines go, and indentation shrinks. Names, annotations and every string stay as
+written. Two Bradbury caps force this. One transaction is capped at 32M gas, about 40 KB of
+payload, and add_kind sends a whole kind. Harder: GenVM gives one transaction 30,600 bytes
+for the messages it emits, and create_oracle emits a deploy message carrying the kind's code
+plus the market's kwargs (measured 2026-12-04 with gen_call). The commented kinds were
+~36 KB and could not be created at all; minified (~27 KB) a market's kwargs get ~2.5 KB.
+Read src/ for the code; the header comments in src/_header.py are kept.
 """
 
 from __future__ import annotations
@@ -56,11 +65,42 @@ def _module_body(rel: str) -> str:
     return "\n".join(lines).strip("\n")
 
 
+def _header_comments() -> str:
+    """The leading comment block of src/_header.py (runner pin, then a blank line)."""
+    lines = []
+    for line in (SRC / "_header.py").read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            break
+        lines.append(line)
+    return "\n".join(lines).rstrip("\n")
+
+
+def _minify(code: str) -> str:
+    try:
+        import python_minifier
+    except ImportError:
+        raise SystemExit("python-minifier is required: pip install -r tests/requirements.txt")
+    return python_minifier.minify(
+        code,
+        remove_annotations=False,  # storage fields and the ABI are declared by annotation
+        rename_globals=False,  # names other code, tests and the schema refer to
+        rename_locals=False,  # keeps self (the GenVM linter needs it) and stable output
+        hoist_literals=False,
+        remove_literal_statements=True,  # docstrings
+        combine_imports=False,
+        remove_object_base=False,
+        remove_builtin_exception_brackets=False,
+        constant_folding=False,
+        remove_asserts=False,
+        remove_debug=False,
+    )
+
+
 def render(target: str) -> str:
     parts = [(SRC / "_header.py").read_text(encoding="utf-8").strip("\n")]
     for rel in TARGETS[target]:
-        parts.append(f"# ===== src/{rel} =====\n\n{_module_body(rel)}")
-    return "\n\n\n".join(parts) + "\n"
+        parts.append(_module_body(rel))
+    return _header_comments() + "\n\n" + _minify("\n\n\n".join(parts)).strip("\n") + "\n"
 
 
 def main(argv: list[str]) -> int:

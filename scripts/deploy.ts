@@ -1,7 +1,7 @@
 // Deploy the Intelligent Oracle v2 factory, or check that a network's GenVM loads the contracts.
 //
 //   npm run deploy        deploy IntelligentOracleFactory, then add every kind in dist/ (one tx each:
-//                         testnet transactions carry at most ~64 KB of payload)
+//                         a Bradbury transaction is capped at 32M gas, about 40 KB of payload)
 //   npm run load-check    no key, no transaction: run each constructor on the network's GenVM
 //
 // Environment (names only; never commit values; see .env.example):
@@ -31,9 +31,21 @@ const KINDS: Record<string, string> = {
   tweet_proxy: "IntelligentOracleTweetProxy.py",
 };
 
-const FACTORY_ENV_KEY = "NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS";
+// The app reads a per-network factory key (src/lib/genlayer-config.ts); the bare
+// NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS belongs to the default network only.
+const FACTORY_ENV_KEYS: Record<string, string> = {
+  studionet: "NEXT_PUBLIC_STUDIONET_FACTORY_ADDRESS",
+  localnet: "NEXT_PUBLIC_LOCALNET_FACTORY_ADDRESS",
+  testnetBradbury: "NEXT_PUBLIC_BRADBURY_FACTORY_ADDRESS",
+  testnetClarke: "NEXT_PUBLIC_CLARKE_FACTORY_ADDRESS",
+};
 const ROOT_ENV_LOCAL = path.join(__dirname, "..", ".env.local");
 const ZERO = "0x0000000000000000000000000000000000000001";
+// create_oracle emits a deploy message carrying the kind's code plus the market's kwargs, and
+// GenVM gives one transaction 30,600 bytes of messages; a kind above ~28 KB leaves no room for
+// a market. (add_kind itself is capped at 32M gas, ~40 KB.) Checked before anything is sent,
+// so no factory is orphaned. See intelligent-contracts/build.py.
+const MAX_KIND_BYTES = 28_000;
 
 const NETWORKS = ["studionet", "localnet", "testnetBradbury", "testnetClarke"] as const;
 type NetworkName = (typeof NETWORKS)[number];
@@ -181,6 +193,11 @@ async function deploy() {
     return receipt;
   };
 
+  for (const file of Object.values(KINDS)) {
+    const bytes = Buffer.byteLength(readDist(file));
+    if (bytes > MAX_KIND_BYTES) die(`${file} is ${bytes} bytes; a kind must stay under ${MAX_KIND_BYTES} (30,600-byte message cap)`);
+  }
+
   console.log(`Deploying ${FACTORY_FILE} to ${networkName}`);
   const deployFees = await feesFor(() => writer.estimateTransactionFees());
   const deployHash = (await writer.deployContract({
@@ -205,8 +222,9 @@ async function deploy() {
     console.warn("Could not read get_kinds yet:", (err as Error).message);
   }
 
-  upsertEnvKey(ROOT_ENV_LOCAL, FACTORY_ENV_KEY, address);
-  console.log(`Wrote ${FACTORY_ENV_KEY} to ${ROOT_ENV_LOCAL}`);
+  const envKey = FACTORY_ENV_KEYS[networkName];
+  upsertEnvKey(ROOT_ENV_LOCAL, envKey, address);
+  console.log(`Wrote ${envKey} to ${ROOT_ENV_LOCAL}`);
   console.log(`Account: ${account.address}`);
 }
 
