@@ -209,11 +209,17 @@ service) because X pages do not render for validators.
 - `set_anchor(anchor_url: str)`: owner, once. Posts with an id at or below the anchor's cannot
   resolve the market.
 - `evidence_url` is a post permalink `https://(www.|mobile.)?(x|twitter).com/<handle>/status/<id>`.
-  Before any fetch the contract checks the handle (case-insensitive), that the post is newer
+  Before any fetch the contract checks the permalink's handle (case-insensitive), that the post is newer
   than the anchor, and in `event_before_deadline` mode that the post was published before the
   deadline (from the id's embedded time).
-- The proxy must answer HTTP 200 with the post text. Any other status, or an empty body,
-  reverts `[TRANSIENT]`: the model never judges an error page.
+- The proxy must answer HTTP 200 with the post text **and its author's handle**, as text or
+  JSON (X's public oEmbed endpoint, `https://publish.x.com/oembed?url={url}`, has this
+  shape). Any other status, or an empty body, reverts `[TRANSIENT]`: the model never judges
+  an error page.
+- The handle in the permalink proves nothing: X serves a post under any handle in its URL.
+  A reply that does not name `target_handle` (whole word, case-insensitive) reverts
+  `[EXTERNAL]` before the model is asked, and the model accepts only a post that the text
+  shows was written by `target_handle`; a post that only mentions it is `UNDETERMINED`.
 - Passing `no_event_sentinel` as `evidence_url` at or after the deadline resolves to
   `no_event_outcome` without fetching anything.
 

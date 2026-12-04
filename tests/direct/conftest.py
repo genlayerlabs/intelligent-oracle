@@ -193,7 +193,7 @@ def mock_verdict(vm, prompt_pattern: str, outcome: str, **extra) -> None:
     vm.mock_llm(prompt_pattern, json.dumps(reply))
 
 
-def mock_post(vm, status: int = 200, body: str = "AGI is near") -> None:
+def mock_post(vm, status: int = 200, body: str = "AGI is near. Alice (@alice_dev)") -> None:
     vm.mock_web(r"evidence\.example\.com/api/post", {"status": status, "body": body})
 
 

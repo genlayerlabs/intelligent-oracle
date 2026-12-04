@@ -44,7 +44,7 @@ recorded and its `attempt_key` stays free.
 | Tag | Cause | Validators agree when | Retry? |
 |---|---|---|---|
 | `[EXPECTED]` | A business rule: wrong caller (`unauthorized`), too early, oracle already final, bad input, key reused with other evidence, ineligible post | their own message is exactly the same | No, not unchanged. Fix the call |
-| `[EXTERNAL]` | The outside world answered but unusably (reserved for 4xx-style answers) | exactly the same message | Only with different evidence |
+| `[EXTERNAL]` | The outside world answered but unusably, e.g. the evidence proxy's reply does not name the market's handle | exactly the same message | Only with different evidence |
 | `[TRANSIENT]` | Network failure, page rendered empty, proxy answered non-200 or empty, every source unreadable | they also hit any `[TRANSIENT]` error | Yes, later, same key |
 | `[LLM_ERROR]` | The model reply was not JSON or had no outcome | never: the leader rotates | Automatic through rotation; if it persists, retry later |
 | *(untagged / VM error)* | A bug or resource limit | never | Report it |

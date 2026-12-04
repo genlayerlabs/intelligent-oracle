@@ -83,6 +83,10 @@ Validators read the page text that you point them at.
 
 - One market follows one account (`targetHandle`). Each attempt reads one post through an
   evidence proxy (`evidenceProxyUrl`, an `https://` template containing `{url}`).
+- The proxy's reply must name the post's author: X serves any post under any handle in the
+  permalink, so the contract checks authorship from the reply. X's public oEmbed endpoint,
+  `https://publish.x.com/oembed?url={url}`, works as a proxy (author URL and post text,
+  HTTP 404 for a missing post). It is live, not a snapshot: a deleted post stops resolving.
 - **Only original posts count.** Replies, reposts, quote posts and "any activity" cannot be
   judged from one post (`tweet.scope`). Say so in the rules.
 - After creation, the owner sets an anchor post. Only newer posts can resolve the market.
