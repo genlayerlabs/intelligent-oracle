@@ -1,5 +1,25 @@
 # Live verification
 
+## 2026-12-04 — Testnet Bradbury, `tweet_proxy` kind updated (`set_kind`)
+
+Same factory (`0x167D709A7Ff5c821e340086579609ccE49C6e2f4`) and sender. `build.py --check`
+passed before sending. `get_kind_code` showed `web` already matched `dist/IntelligentOracleWeb.py`
+(26,936 bytes), so only `tweet_proxy` was replaced (26,280 → 26,785 bytes). `set_kind` used
+the same path as `add_kind` in `scripts/deploy.ts`: default fees from `estimateTransactionFees()`,
+sent through the chain RPC, waited for on the node RPC.
+
+| Step | Tx | Result | Latency |
+|---|---|---|---|
+| `set_kind("tweet_proxy", dist/IntelligentOracleTweetProxy.py)` | `0x1af41bd0b70bbad4e17e2812516822995f8c04716e9e1ed0967e749121894a05` | `FINISHED_WITH_RETURN`; `get_kind_code("tweet_proxy")` equals the `dist/` file byte for byte (`web` unchanged, also equal). ~0.004 GEN | ACCEPTED 36 s; FINALIZED |
+| `create_oracle("tweet_proxy", …)` C (same market as A/B, app code path) | `0xeba7d9f8ff09bcefd6c12f01dd507870dc091c898b26f161e3f698490b705af0` | `FINISHED_WITH_RETURN`; oracle C = `0xA496A9471c67E1f422EEF69710A1C89c87c7bcBc`, fee value 2.004 GEN (deploy-message allocation) | ACCEPTED 30 s; FINALIZED; child live 31 min after submit |
+| C: resolve with another account's post under the target handle (`https://x.com/vercel/status/1585841080431321088`, a post by @elonmusk) | `0x177f75794cd0da55427161f6d9456f92d33670b387a600e1f761d53abc25776e` | `FINISHED_WITH_ERROR`, `MAJORITY_AGREE` 5/5; `eqBlocksOutputs` = `[EXTERNAL] evidence proxy reply does not name the target handle`. The model is never asked. Status stays `Active`, `attempt_count` 0 | ACCEPTED 25 s |
+
+The oEmbed reply for that URL names `elonmusk` in `url`, `author_url` and `html`, and never
+`vercel`, so the new check rejects it before the model runs. Oracle B, created from the old
+code, returned `UNDETERMINED` for the same post. The public node again could not reach
+publish.x.com during the fee simulation (`SENDING_REQUEST`), and the app fell back to the
+default budget as intended.
+
 ## 2026-12-04 — Testnet Bradbury, `tweet_proxy` kind
 
 Same factory (`0x167D709A7Ff5c821e340086579609ccE49C6e2f4`), sender and app code path as the
@@ -43,9 +63,8 @@ What this run found, fixed in this branch:
 - **Testnet receipts carry the revert.** `eqBlocksOutputs` holds the tagged message; the app
   shows it instead of "finished with an error".
 
-The deployed factory still serves the earlier `tweet_proxy` source. The factory owner updates
-it with `set_kind("tweet_proxy", dist/IntelligentOracleTweetProxy.py)`; oracles created
-before that keep the old code.
+Oracles A and B ran the earlier `tweet_proxy` source. The factory now serves the fixed one
+(`set_kind`, see the top of this file); oracles created before that keep the old code.
 
 ## 2026-12-04 — Testnet Bradbury (Phase 3), v2 factory, app write path
 
