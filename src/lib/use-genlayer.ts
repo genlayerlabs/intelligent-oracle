@@ -32,7 +32,7 @@ import {
   normalizeWalletError,
   type WalletRpcProvider,
 } from "@/lib/wallet-rpc";
-import { estimateWriteFees, failedExecution } from "@/lib/write-fees";
+import { estimateWriteFees, failedExecution, waitForDecision } from "@/lib/write-fees";
 
 type GenLayerClient = ReturnType<typeof createClient>;
 type GenLayerClientConfig = NonNullable<Parameters<typeof createClient>[0]>;
@@ -111,6 +111,11 @@ async function feesFor(client: GenLayerClient, network: NetworkConfig, call: Wri
     // with the leader receipt attached. Surface the tagged revert instead of a fee error.
     const revert = simulatedRevert(error);
     if (revert) throw new Error(revert);
+    // Testnet nodes report a simulated revert without its message, followed by the whole
+    // GenVM log. Say what happened instead of dumping the log.
+    if (/execution failed: user error/i.test(errorText(error))) {
+      throw new Error(`The call reverts when ${network.label} simulates it (the node gives no reason). Nothing was sent. Check the oracle's status, dates and policy.`);
+    }
     throw new Error(`Unable to estimate fees on ${network.label}: ${errorText(error)}`);
   }
 }
@@ -219,9 +224,7 @@ export function useGenLayer() {
       if (revert.tag) throw new Error(revert.message);
       throw new Error(normalizeWalletError(error, `${fallbackMessage} ${errorText(error)}`.trim()));
     }
-    const receipt = await requireReadClient().waitForTransactionReceipt({
-      hash,
-      waitUntil: "decided",
+    const receipt = await waitForDecision(requireReadClient(), hash, {
       interval: RECEIPT_INTERVAL_MS,
       retries: RECEIPT_RETRIES,
     });
