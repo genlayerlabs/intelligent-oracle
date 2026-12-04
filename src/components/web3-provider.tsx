@@ -7,23 +7,31 @@ import type { ReactNode } from "react";
 import { useState } from "react";
 import type { Chain } from "viem";
 import { http } from "wagmi";
+import { createConfig as createWagmiConfig, WagmiProvider as PlainWagmiProvider } from "wagmi";
 import {
-  genLayerChain,
-  getGenLayerRpcUrl,
+  getAllNetworkConfigs,
+  getDefaultNetworkId,
+  getNetworkConfig,
   getPrivyAppId,
   getPrivyClientId,
+  walletChainFor,
 } from "@/lib/genlayer-config";
-import { PRIVY_WALLET_LIST } from "@/lib/use-privy-wallet";
+import { NetworkProvider } from "@/lib/network-context";
+import { PRIVY_WALLET_LIST, PrivyWalletConnectBridge } from "@/lib/use-privy-wallet";
 
-const walletChain = genLayerChain as Chain;
+// One wallet chain per chain id. Bradbury and Clarke share GenLayer Chain (same id and chain
+// RPC); they differ only in consensus contracts, which genlayer-js picks per network.
+const walletChains: Chain[] = [];
+for (const network of getAllNetworkConfigs()) {
+  if (walletChains.some((chain) => chain.id === network.chainId)) continue;
+  walletChains.push(walletChainFor(network) as unknown as Chain);
+}
+const chainsTuple = walletChains as [Chain, ...Chain[]];
+const transports = Object.fromEntries(walletChains.map((chain) => [chain.id, http(chain.rpcUrls.default.http[0])]));
+const defaultWalletChain = walletChainFor(getNetworkConfig(getDefaultNetworkId())) as unknown as Chain;
 
-const wagmiConfig = createConfig({
-  chains: [walletChain],
-  transports: {
-    [walletChain.id]: http(getGenLayerRpcUrl()),
-  },
-  ssr: true,
-});
+const wagmiConfig = createConfig({ chains: chainsTuple, transports, ssr: true });
+const readOnlyWagmiConfig = createWagmiConfig({ chains: chainsTuple, transports, ssr: true });
 
 const setActiveWalletForWagmi: SetActiveWalletForWagmiType = ({ wallets, user }) => {
   const primaryAddress = user?.wallet?.address?.toLowerCase();
@@ -43,7 +51,14 @@ export function Web3Provider({ children }: { children: ReactNode }) {
   const privyClientId = getPrivyClientId();
 
   if (!privyAppId) {
-    return <PrivyConfigError />;
+    // Read-only mode: no wallet, everything else works.
+    return (
+      <QueryClientProvider client={queryClient}>
+        <PlainWagmiProvider config={readOnlyWagmiConfig}>
+          <NetworkProvider>{children}</NetworkProvider>
+        </PlainWagmiProvider>
+      </QueryClientProvider>
+    );
   }
 
   return (
@@ -58,19 +73,21 @@ export function Web3Provider({ children }: { children: ReactNode }) {
           walletChainType: "ethereum-only",
           walletList: PRIVY_WALLET_LIST,
         },
-        defaultChain: walletChain,
+        defaultChain: defaultWalletChain,
         embeddedWallets: {
           ethereum: {
             createOnLogin: "off",
           },
         },
         loginMethods: ["wallet"],
-        supportedChains: [walletChain],
+        supportedChains: walletChains,
       }}
     >
       <QueryClientProvider client={queryClient}>
         <WagmiProvider config={wagmiConfig} setActiveWalletForWagmi={setActiveWalletForWagmi}>
-          {children}
+          <PrivyWalletConnectBridge>
+            <NetworkProvider>{children}</NetworkProvider>
+          </PrivyWalletConnectBridge>
         </WagmiProvider>
       </QueryClientProvider>
     </PrivyProvider>
@@ -204,21 +221,3 @@ type WindowWithEthereum = Window & {
   __intelligentOracleWalletEventPatch?: boolean;
   ethereum?: MutableEthereumProvider;
 };
-
-function PrivyConfigError() {
-  return (
-    <div className="brand-app-shell flex min-h-screen items-center justify-center bg-[#f1f0f3] px-6 text-[#2e2e2e]">
-      <div className="max-w-lg rounded-md border border-black/10 bg-white/80 p-6 shadow-sm">
-        <p className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">
-          Wallet configuration required
-        </p>
-        <h1 className="mt-3 text-2xl font-medium text-black">
-          Privy app ID is missing
-        </h1>
-        <p className="mt-3 text-sm leading-6 text-black/65">
-          Set <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono">NEXT_PUBLIC_PRIVY_APP_ID</code> in your environment and restart the Next.js dev server.
-        </p>
-      </div>
-    </div>
-  );
-}

@@ -7,7 +7,6 @@ import {
   AlertCircle,
   ArrowRight,
   Braces,
-  CalendarDays,
   Check,
   Clipboard,
   ClipboardPaste,
@@ -20,7 +19,6 @@ import {
   RefreshCcw,
   Rocket,
   Sparkles,
-  Split,
   Trash2,
   X,
 } from "lucide-react";
@@ -65,6 +63,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  FieldShell,
+  FieldSkeleton,
+  LintPanel,
+  OutcomesListField,
+  Segmented,
+  SettlementField,
+  shouldShowSkeleton,
+  SourceCheckPanel,
+  TimingField,
+  TweetField,
+  type SettlementValue,
+} from "@/components/wizard/draft-fields";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -74,11 +85,18 @@ import {
   normalizeStoredMessage,
 } from "@/lib/messages";
 import {
+  DEFAULT_REFUND_AFTER_SECONDS,
+  defaultResolutionMode,
   formatValidationError,
+  lintOracleDraft,
   oracleConfigToJson,
   parseOracleConfig,
   parseOracleDraft,
+  sourceCheckClaim,
 } from "@/lib/oracle-config";
+import type { LintIssue } from "@/lib/lint";
+import { catalogLookup } from "@/lib/sources-catalog";
+import { FALLBACK_SOURCES_CATALOG } from "@/lib/sources-catalog.generated";
 import { cn } from "@/lib/utils";
 import { useGenLayer } from "@/lib/use-genlayer";
 import { useOpenWalletConnection } from "@/lib/use-privy-wallet";
@@ -170,8 +188,35 @@ interface FieldErrors {
   potentialOutcomes?: string;
   rules?: string;
   sources?: string;
-  earliestResolutionDate?: string;
+  resolutionDate?: string;
+  noEventOutcome?: string;
+  targetHandle?: string;
+  evidenceProxyUrl?: string;
+  noEventSentinel?: string;
+  settlement?: string;
 }
+
+const FIELD_ERROR_KEYS: (keyof FieldErrors)[] = [
+  "title", "description", "potentialOutcomes", "rules", "sources", "resolutionDate",
+  "noEventOutcome", "targetHandle", "evidenceProxyUrl", "noEventSentinel", "settlement",
+];
+
+// Which draft keys make each error visible (error visibility gating, see CLAUDE.md).
+const ERROR_VISIBILITY: Record<keyof FieldErrors, DraftFieldKey[]> = {
+  title: ["title"],
+  description: ["description"],
+  potentialOutcomes: ["potentialOutcomes"],
+  rules: ["rules"],
+  sources: ["dataSourceDomains", "resolutionURLs"],
+  resolutionDate: ["resolutionDate"],
+  noEventOutcome: ["noEventOutcome", "resolutionDate"],
+  targetHandle: ["targetHandle"],
+  evidenceProxyUrl: ["evidenceProxyUrl"],
+  noEventSentinel: ["noEventSentinel"],
+  settlement: ["resolvePolicy", "resolvers", "graceSeconds", "allowAdminVoid", "voidDelaySeconds", "refundAfterSeconds"],
+};
+
+const sourceCatalog = catalogLookup(FALLBACK_SOURCES_CATALOG);
 
 function loadSession(): ChatSession {
   let messages: OracleChatMessage[] = [];
@@ -272,16 +317,19 @@ function findStreamingInput(messages: OracleChatMessage[]): OracleConfigCandidat
 }
 
 function candidateFromConfig(config: OracleConfig): OracleConfigCandidate {
-  return {
-    predictionMarketId: config.predictionMarketId,
-    title: config.title,
-    description: config.description,
-    potentialOutcomes: config.potentialOutcomes,
-    rules: config.rules,
-    dataSourceDomains: config.dataSourceDomains,
-    resolutionURLs: config.resolutionURLs,
-    earliestResolutionDate: config.earliestResolutionDate,
-  };
+  return { ...config };
+}
+
+/**
+ * The draft a tool output carries: the validated config, or for an invalid draft the
+ * normalized candidate, so the panel shows what the assistant tried and flags what to fix.
+ */
+function draftFromOutput(output: ProposeOracleConfigOutput): OracleConfigCandidate | undefined {
+  if (output.status === "valid" && output.config) return candidateFromConfig(output.config);
+  if (output.status === "invalid" && output.draft && typeof output.draft === "object") {
+    return output.draft as OracleConfigCandidate;
+  }
+  return undefined;
 }
 
 function getDraftPanelStatus({
@@ -306,11 +354,18 @@ function getDraftPanelStatus({
 
 function getRepairSuggestions(issues: string[]) {
   const issueText = issues.join(" ").toLowerCase();
-  if (issueText.includes("exactly two") || issueText.includes("outcome")) {
+  if (issueText.includes("silent") || issueText.includes("source failure") || issueText.includes("never pay a side")) {
     return [
-      "Make this a Yes/No market with exactly two outcomes.",
-      "Rewrite the market as one binary question.",
-      "Keep only the two final settlement outcomes.",
+      "Make source failure leave the market undetermined (refund).",
+      "Rewrite the rules so an outage never picks a side.",
+      "Add a rule: if no source shows the result, it stays undetermined.",
+    ];
+  }
+  if (issueText.includes("outcome")) {
+    return [
+      "Make the outcomes unique and cover every result.",
+      "Add an \"Other\" outcome as a catch-all.",
+      "Make this a Yes/No market.",
     ];
   }
   if (issueText.includes("source") || issueText.includes("url") || issueText.includes("domain")) {
@@ -343,28 +398,41 @@ function mapValidationToFields(issues: readonly { path: PropertyKey[]; message: 
     else if (top === "potentialOutcomes" && !errors.potentialOutcomes) errors.potentialOutcomes = issue.message;
     else if (top === "rules" && !errors.rules) errors.rules = issue.message;
     else if ((top === "dataSourceDomains" || top === "resolutionURLs") && !errors.sources) errors.sources = issue.message;
-    else if (top === "earliestResolutionDate" && !errors.earliestResolutionDate) errors.earliestResolutionDate = issue.message;
+    else if ((top === "resolutionDate" || top === "resolutionMode") && !errors.resolutionDate) errors.resolutionDate = issue.message;
+    else if (top === "noEventOutcome" && !errors.noEventOutcome) errors.noEventOutcome = issue.message;
+    else if (top === "targetHandle" && !errors.targetHandle) errors.targetHandle = issue.message;
+    else if (top === "evidenceProxyUrl" && !errors.evidenceProxyUrl) errors.evidenceProxyUrl = issue.message;
+    else if (top === "noEventSentinel" && !errors.noEventSentinel) errors.noEventSentinel = issue.message;
+    else if (
+      (top === "resolvePolicy" || top === "resolvers" || top === "graceSeconds" || top === "allowAdminVoid" || top === "voidDelaySeconds" || top === "refundAfterSeconds") &&
+      !errors.settlement
+    ) errors.settlement = issue.message;
   }
   return errors;
 }
 
-type DraftFieldKey =
-  | "title"
-  | "description"
-  | "potentialOutcomes"
-  | "rules"
-  | "dataSourceDomains"
-  | "resolutionURLs"
-  | "earliestResolutionDate";
+type DraftFieldKey = Exclude<keyof OracleConfigCandidate, "predictionMarketId" | "anchorRequired">;
 
 const DRAFT_FIELD_KEYS: readonly DraftFieldKey[] = [
+  "kind",
   "title",
   "description",
   "potentialOutcomes",
   "rules",
   "dataSourceDomains",
   "resolutionURLs",
-  "earliestResolutionDate",
+  "resolutionDate",
+  "resolutionMode",
+  "noEventOutcome",
+  "targetHandle",
+  "evidenceProxyUrl",
+  "noEventSentinel",
+  "resolvePolicy",
+  "resolvers",
+  "graceSeconds",
+  "allowAdminVoid",
+  "voidDelaySeconds",
+  "refundAfterSeconds",
 ];
 
 function aiAttemptedFieldKeys(candidate: OracleConfigCandidate | null): Set<DraftFieldKey> {
@@ -374,46 +442,40 @@ function aiAttemptedFieldKeys(candidate: OracleConfigCandidate | null): Set<Draf
     const value = candidate[key];
     if (typeof value === "string" && value.trim().length > 0) set.add(key);
     else if (Array.isArray(value) && value.length > 0) set.add(key);
+    else if (typeof value === "number" || typeof value === "boolean") set.add(key);
   }
   return set;
 }
 
 function mergeFieldErrors(primary: FieldErrors, fallback: FieldErrors): FieldErrors {
-  return {
-    title: primary.title ?? fallback.title,
-    description: primary.description ?? fallback.description,
-    potentialOutcomes: primary.potentialOutcomes ?? fallback.potentialOutcomes,
-    rules: primary.rules ?? fallback.rules,
-    sources: primary.sources ?? fallback.sources,
-    earliestResolutionDate: primary.earliestResolutionDate ?? fallback.earliestResolutionDate,
-  };
+  const merged: FieldErrors = {};
+  for (const key of FIELD_ERROR_KEYS) merged[key] = primary[key] ?? fallback[key];
+  return merged;
 }
 
 function filterFieldErrors(errors: FieldErrors, visible: Set<DraftFieldKey>): FieldErrors {
-  const sourcesVisible = visible.has("dataSourceDomains") || visible.has("resolutionURLs");
-  return {
-    title: visible.has("title") ? errors.title : undefined,
-    description: visible.has("description") ? errors.description : undefined,
-    potentialOutcomes: visible.has("potentialOutcomes") ? errors.potentialOutcomes : undefined,
-    rules: visible.has("rules") ? errors.rules : undefined,
-    sources: sourcesVisible ? errors.sources : undefined,
-    earliestResolutionDate: visible.has("earliestResolutionDate") ? errors.earliestResolutionDate : undefined,
-  };
+  const filtered: FieldErrors = {};
+  for (const key of FIELD_ERROR_KEYS) {
+    if (ERROR_VISIBILITY[key].some((draftKey) => visible.has(draftKey))) filtered[key] = errors[key];
+  }
+  return filtered;
 }
 
 function countFilledFields(draft: OracleConfigCandidate): number {
   let n = 0;
   if (draft.title?.trim()) n += 1;
   if (draft.description?.trim()) n += 1;
-  if ((draft.potentialOutcomes ?? []).filter((value) => value.trim()).length === 2) n += 1;
+  if ((draft.potentialOutcomes ?? []).filter((value) => value.trim()).length >= 2) n += 1;
   if ((draft.rules ?? []).filter((value) => value.trim()).length >= 1) n += 1;
-  if (
+  if (draft.kind === "tweet_proxy") {
+    if (draft.targetHandle?.trim() && draft.evidenceProxyUrl?.trim()) n += 1;
+  } else if (
     (draft.dataSourceDomains ?? []).filter((value) => value.trim()).length > 0 ||
     (draft.resolutionURLs ?? []).filter((value) => value.trim()).length > 0
   ) {
     n += 1;
   }
-  if (draft.earliestResolutionDate?.trim()) n += 1;
+  if (draft.resolutionDate?.trim()) n += 1;
   return n;
 }
 
@@ -425,8 +487,8 @@ function diffFieldCount(a: OracleConfigCandidate, b: OracleConfigCandidate): num
   return n;
 }
 
-function shouldShowStudioNetworkAction(error: string) {
-  return /add.*studio network|switch.*studio network|wallet cannot reach the genlayer rpc|should not require funded gen|chain minimum/i.test(error);
+function shouldShowNetworkAction(error: string) {
+  return /add.*network|switch.*(network|wallet)|wallet cannot reach the genlayer rpc|should not require funded gen|chain minimum/i.test(error);
 }
 
 const TOTAL_DRAFT_FIELDS = 6;
@@ -468,7 +530,8 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [userHasEdited, setUserHasEdited] = useState(false);
   const lastAppliedDraftIdRef = useRef<string | null>(null);
-  const { createOracle, setupStudioNetwork, walletConnected } = useGenLayer();
+  const { createOracle, network, readSourceVerdict, runSourceCheck, setupNetwork, waitForDeployment, walletConnected } = useGenLayer();
+  const [deployState, setDeployState] = useState<"none" | "deploying" | "deployed">("none");
   const openWalletConnection = useOpenWalletConnection("Connect your wallet to create this market.");
 
   const {
@@ -504,7 +567,7 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
   useEffect(() => {
     if (!latestDraft) return;
     if (latestDraft.messageId === lastAppliedDraftIdRef.current) return;
-    const config = latestDraft.output.status === "valid" ? latestDraft.output.config : undefined;
+    const config = draftFromOutput(latestDraft.output);
     if (!config) {
       lastAppliedDraftIdRef.current = latestDraft.messageId;
       return;
@@ -513,7 +576,7 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
       setPendingDraftMessageId(latestDraft.messageId);
       return;
     }
-    setEditedDraft(candidateFromConfig(config));
+    setEditedDraft(config);
     lastAppliedDraftIdRef.current = latestDraft.messageId;
     setPendingDraftMessageId(null);
     setTouchedFields(new Set());
@@ -539,6 +602,7 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
     setCreatedOracleAddress("");
     setCreationStatus(CreationStatus.None);
     setCreationError("");
+    setDeployState("none");
   }, [latestDraft?.messageId]);
 
   // Effective draft precedence:
@@ -552,13 +616,18 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
     if (streamingInput && !userHasEdited) return streamingInput;
     if (editedDraft) return editedDraft;
     if (streamingInput) return streamingInput;
-    if (latestDraft?.output.status === "valid" && latestDraft.output.config) {
-      return candidateFromConfig(latestDraft.output.config);
+    const latest = latestDraft ? draftFromOutput(latestDraft.output) : undefined;
+    if (latest) {
+      return latest;
     }
     return {};
   }, [editedDraft, streamingInput, latestDraft, userHasEdited]);
 
   const draftValidation = useMemo(() => parseOracleDraft(effectiveDraft), [effectiveDraft]);
+  const lintIssues = useMemo(
+    () => (Object.keys(effectiveDraft).length > 0 ? lintOracleDraft(effectiveDraft, { catalog: sourceCatalog }).issues : []),
+    [effectiveDraft],
+  );
   const strictValidation = useMemo(() => parseOracleConfig(effectiveDraft), [effectiveDraft]);
 
   const aiAttemptedKeys = useMemo<Set<DraftFieldKey>>(() => {
@@ -606,9 +675,10 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
   const pendingDraft = pendingDraftMessageId !== null;
   const pendingChangeCount = useMemo(() => {
     if (!pendingDraft || !latestDraft) return 0;
-    if (latestDraft.output.status !== "valid" || !latestDraft.output.config) return 0;
+    const latest = draftFromOutput(latestDraft.output);
+    if (!latest) return 0;
     if (!editedDraft) return 0;
-    return diffFieldCount(editedDraft, candidateFromConfig(latestDraft.output.config));
+    return diffFieldCount(editedDraft, latest);
   }, [pendingDraft, latestDraft, editedDraft]);
 
   function submitText(text: string) {
@@ -641,9 +711,9 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
 
   function applyPendingDraft() {
     if (!latestDraft) return;
-    const config = latestDraft.output.status === "valid" ? latestDraft.output.config : undefined;
+    const config = draftFromOutput(latestDraft.output);
     if (!config) return;
-    setEditedDraft(candidateFromConfig(config));
+    setEditedDraft(config);
     lastAppliedDraftIdRef.current = latestDraft.messageId;
     setPendingDraftMessageId(null);
     setTouchedFields(new Set());
@@ -679,6 +749,11 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
       setCreationError("");
       const result = await createOracle(config);
       setCreatedOracleAddress(result.oracleAddress);
+      // The child deploy runs once the create transaction is finalized; watch for it.
+      setDeployState("deploying");
+      void waitForDeployment(result.oracleAddress).then((oracle) => {
+        if (oracle) setDeployState("deployed");
+      });
       confetti({
         origin: { y: 0.6 },
         particleCount: 100,
@@ -695,17 +770,17 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
   async function setupWalletNetwork() {
     if (!walletConnected) {
       openWalletConnection();
-      setCreationError("Connect your wallet to add Studio Network.");
+      setCreationError(`Connect your wallet to add ${network.label}.`);
       return;
     }
 
     try {
       setWalletSetupLoading(true);
-      await setupStudioNetwork();
+      await setupNetwork();
       setCreationError("");
     } catch (setupError) {
-      console.error("Error setting up Studio Network:", setupError);
-      setCreationError(setupError instanceof Error ? setupError.message : "Unable to add or switch to Studio Network.");
+      console.error("Error setting up the network:", setupError);
+      setCreationError(setupError instanceof Error ? setupError.message : `Unable to add or switch to ${network.label}.`);
     } finally {
       setWalletSetupLoading(false);
     }
@@ -856,6 +931,10 @@ function WizardChat({ session, onReset }: { session: ChatSession; onReset: (sess
           onFieldBlur={markFieldTouched}
           onFieldChange={updateDraftField}
           onSetupStudioNetwork={setupWalletNetwork}
+          deployState={deployState}
+          lintIssues={lintIssues}
+          networkLabel={network.label}
+          sourceCheck={network.sourceCheckAddress ? { read: readSourceVerdict, run: runSourceCheck } : undefined}
           onStop={() => void stop()}
           pendingChangeCount={pendingChangeCount}
           pendingDraft={pendingDraft}
@@ -1227,6 +1306,10 @@ function DraftPanel({
   validationOk,
   walletConnected,
   walletSetupLoading,
+  deployState,
+  lintIssues,
+  networkLabel,
+  sourceCheck,
 }: {
   copiedDraft: boolean;
   createdOracleAddress: string;
@@ -1253,6 +1336,10 @@ function DraftPanel({
   validationOk: boolean;
   walletConnected: boolean;
   walletSetupLoading: boolean;
+  deployState: "none" | "deploying" | "deployed";
+  lintIssues: LintIssue[];
+  networkLabel: string;
+  sourceCheck?: { read: SourceCheckFn; run: SourceCheckFn };
 }) {
   // Stay clickable when invalid so submitAttempted can fire and reveal every gap.
   const createDisabled =
@@ -1316,6 +1403,8 @@ function DraftPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <DraftFormView
+            lintIssues={lintIssues}
+            sourceCheck={sourceCheck}
             disabled={editingDisabled}
             draft={draft}
             fieldErrors={fieldErrors}
@@ -1332,7 +1421,7 @@ function DraftPanel({
           {creationError ? (
             <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
               <p>{creationError}</p>
-              {shouldShowStudioNetworkAction(creationError) ? (
+              {shouldShowNetworkAction(creationError) ? (
                 <Button
                   className="mt-3 border-destructive/30 bg-white/80 text-destructive hover:bg-destructive hover:text-white"
                   disabled={walletSetupLoading}
@@ -1342,7 +1431,7 @@ function DraftPanel({
                   variant="outline"
                 >
                   {walletSetupLoading ? <Spinner /> : <Plus className="size-4" aria-hidden />}
-                  Add / switch Studio Network
+                  Add / switch to {networkLabel}
                 </Button>
               ) : null}
             </div>
@@ -1350,8 +1439,15 @@ function DraftPanel({
 
           {createdOracleAddress ? (
             <div className="rounded-md border border-[color:var(--brand-lavender)]/30 bg-[color:color-mix(in_oklab,var(--brand-lavender)_12%,white)] p-3 text-sm">
-              <p className="font-medium text-black">Oracle created</p>
+              <p className="font-medium text-black">
+                {deployState === "deployed" ? "Oracle deployed" : "Oracle created: deploying"}
+              </p>
               <p className="mt-1 break-all font-mono text-xs text-black/65">{createdOracleAddress}</p>
+              {deployState !== "deployed" ? (
+                <p className="mt-1 text-xs text-black/55">
+                  The contract deploys once the create transaction is finalized on {networkLabel}. The explorer shows it as deploying until then.
+                </p>
+              ) : null}
               <Button asChild className="mt-3 w-full bg-black text-white hover:bg-[color:var(--brand-lavender)]">
                 <Link href={`/oracle/${createdOracleAddress}`}>
                   View in explorer
@@ -1436,7 +1532,11 @@ function getDraftStatusInfo(status: DraftPanelStatus, filledCount: number) {
   return map[status];
 }
 
+type SourceCheckFn = (url: string, claim: string) => Promise<{ found: boolean; status: string; why: string; checkedAt: string } | null>;
+
 function DraftFormView({
+  lintIssues,
+  sourceCheck,
   disabled,
   draft,
   fieldErrors,
@@ -1456,7 +1556,20 @@ function DraftFormView({
   onFieldBlur: (field: DraftFieldKey) => void;
   onFieldChange: <K extends keyof OracleConfigCandidate>(field: K, value: OracleConfigCandidate[K]) => void;
   status: DraftPanelStatus;
+  lintIssues: LintIssue[];
+  sourceCheck?: { read: SourceCheckFn; run: SourceCheckFn };
 }) {
+  const kind = draft.kind ?? "web";
+  const mode = draft.resolutionMode ?? defaultResolutionMode(kind);
+  const settlement: SettlementValue = {
+    resolvePolicy: draft.resolvePolicy,
+    resolvers: draft.resolvers,
+    graceSeconds: draft.graceSeconds,
+    allowAdminVoid: draft.allowAdminVoid,
+    voidDelaySeconds: draft.voidDelaySeconds,
+    refundAfterSeconds: draft.refundAfterSeconds ?? DEFAULT_REFUND_AFTER_SECONDS,
+  };
+  const claimReady = Boolean(draft.title?.trim() && (draft.rules ?? []).some((rule) => rule.trim()));
   const showHelper = status === "empty" && !hasDraft && !isGenerating;
 
   const inlineErrorPaths = new Set<string>();
@@ -1468,7 +1581,17 @@ function DraftFormView({
     inlineErrorPaths.add("dataSourceDomains");
     inlineErrorPaths.add("resolutionURLs");
   }
-  if (fieldErrors.earliestResolutionDate) inlineErrorPaths.add("earliestResolutionDate");
+  if (fieldErrors.resolutionDate) {
+    inlineErrorPaths.add("resolutionDate");
+    inlineErrorPaths.add("resolutionMode");
+  }
+  if (fieldErrors.noEventOutcome) inlineErrorPaths.add("noEventOutcome");
+  if (fieldErrors.targetHandle) inlineErrorPaths.add("targetHandle");
+  if (fieldErrors.evidenceProxyUrl) inlineErrorPaths.add("evidenceProxyUrl");
+  if (fieldErrors.noEventSentinel) inlineErrorPaths.add("noEventSentinel");
+  if (fieldErrors.settlement) {
+    for (const key of ["resolvePolicy", "resolvers", "graceSeconds", "allowAdminVoid", "voidDelaySeconds", "refundAfterSeconds"]) inlineErrorPaths.add(key);
+  }
 
   const orphanIssues = invalidIssues.filter((issue) => {
     // formatIssue emits "path.subpath: message" — match against the top-level path
@@ -1487,6 +1610,24 @@ function DraftFormView({
         </div>
       ) : null}
 
+      <FieldShell
+        hint="Web reads pages from fixed URLs or allowed domains. Post on X reads one original post through an evidence proxy."
+        icon={<Globe2 className="size-4" aria-hidden />}
+        label="Market kind"
+      >
+        <Segmented
+          disabled={disabled}
+          onChange={(next) => {
+            onFieldChange("kind", next);
+            onFieldChange("resolutionMode", defaultResolutionMode(next));
+          }}
+          options={[
+            { label: "Web", value: "web" },
+            { label: "Post on X", value: "tweet_proxy" },
+          ]}
+          value={kind}
+        />
+      </FieldShell>
       <TitleField
         disabled={disabled}
         error={fieldErrors.title}
@@ -1503,7 +1644,7 @@ function DraftFormView({
         onChange={(value) => onFieldChange("description", value)}
         value={draft.description}
       />
-      <OutcomesField
+      <OutcomesListField
         disabled={disabled}
         error={fieldErrors.potentialOutcomes}
         isGenerating={isGenerating}
@@ -1519,25 +1660,65 @@ function DraftFormView({
         onChange={(value) => onFieldChange("rules", value)}
         value={draft.rules}
       />
-      <SourcesField
+      {kind === "tweet_proxy" ? (
+        <TweetField
+          disabled={disabled}
+          errors={{ targetHandle: fieldErrors.targetHandle, evidenceProxyUrl: fieldErrors.evidenceProxyUrl, noEventSentinel: fieldErrors.noEventSentinel }}
+          handle={draft.targetHandle}
+          onBlur={(field) => onFieldBlur(field)}
+          onChange={(field, value) => onFieldChange(field, value)}
+          proxyUrl={draft.evidenceProxyUrl}
+          sentinel={draft.noEventSentinel}
+        />
+      ) : (
+        <SourcesField
+          disabled={disabled}
+          error={fieldErrors.sources}
+          isGenerating={isGenerating}
+          onDomainsBlur={() => onFieldBlur("dataSourceDomains")}
+          onDomainsChange={(value) => onFieldChange("dataSourceDomains", value)}
+          onUrlsBlur={() => onFieldBlur("resolutionURLs")}
+          onUrlsChange={(value) => onFieldChange("resolutionURLs", value)}
+          urls={draft.resolutionURLs}
+          domains={draft.dataSourceDomains}
+        />
+      )}
+      {kind === "web" && sourceCheck && claimReady ? (
+        <SourceCheckPanel
+          claim={sourceCheckClaim({ title: draft.title ?? "", description: draft.description ?? "", rules: draft.rules ?? [], potentialOutcomes: draft.potentialOutcomes ?? [] })}
+          disabled={disabled}
+          onRead={sourceCheck.read}
+          onRun={sourceCheck.run}
+          sources={[...(draft.resolutionURLs ?? []), ...(draft.dataSourceDomains ?? [])].filter((value) => value.trim())}
+        />
+      ) : null}
+      <TimingField
         disabled={disabled}
-        error={fieldErrors.sources}
+        error={fieldErrors.resolutionDate}
         isGenerating={isGenerating}
-        onDomainsBlur={() => onFieldBlur("dataSourceDomains")}
-        onDomainsChange={(value) => onFieldChange("dataSourceDomains", value)}
-        onUrlsBlur={() => onFieldBlur("resolutionURLs")}
-        onUrlsChange={(value) => onFieldChange("resolutionURLs", value)}
-        urls={draft.resolutionURLs}
-        domains={draft.dataSourceDomains}
+        kind={kind}
+        mode={mode}
+        noEventError={fieldErrors.noEventOutcome}
+        noEventOutcome={draft.noEventOutcome}
+        onBlur={() => onFieldBlur("resolutionDate")}
+        onDateChange={(value) => onFieldChange("resolutionDate", value)}
+        onModeChange={(value) => onFieldChange("resolutionMode", value)}
+        onNoEventChange={(value) => onFieldChange("noEventOutcome", value)}
+        outcomes={draft.potentialOutcomes ?? []}
+        value={draft.resolutionDate}
       />
-      <DateField
+      <SettlementField
         disabled={disabled}
-        error={fieldErrors.earliestResolutionDate}
-        isGenerating={isGenerating}
-        onBlur={() => onFieldBlur("earliestResolutionDate")}
-        onChange={(value) => onFieldChange("earliestResolutionDate", value)}
-        value={draft.earliestResolutionDate}
+        error={fieldErrors.settlement}
+        onBlur={() => onFieldBlur("resolvePolicy")}
+        onChange={(patch) => {
+          for (const [key, value] of Object.entries(patch)) {
+            onFieldChange(key as keyof SettlementValue, value as never);
+          }
+        }}
+        value={settlement}
       />
+      <LintPanel issues={lintIssues} />
 
       {orphanIssues.length > 0 ? (
         <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-xs text-destructive">
@@ -1554,55 +1735,6 @@ function DraftFormView({
       ) : null}
     </div>
   );
-}
-
-function FieldShell({
-  children,
-  error,
-  hint,
-  icon,
-  label,
-}: {
-  children: React.ReactNode;
-  error?: string;
-  hint?: string;
-  icon: React.ReactNode;
-  label: string;
-}) {
-  return (
-    <section
-      className={cn(
-        "space-y-2.5 rounded-md border bg-white/70 px-4 py-3.5 transition-colors",
-        error
-          ? "border-destructive/40"
-          : "border-black/10",
-      )}
-    >
-      <div className="flex items-center gap-2">
-        <span className={cn("brand-icon-frame size-8 shrink-0", error ? "border-destructive/30 text-destructive" : "")}>{icon}</span>
-        <h4 className="text-sm font-semibold text-black">{label}</h4>
-      </div>
-      {hint ? <p className="text-xs text-black/50">{hint}</p> : null}
-      {children}
-      {error ? (
-        <p className="flex items-start gap-1.5 text-xs text-destructive">
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>{error}</span>
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-function FieldSkeleton({ height = "h-9", width = "w-full" }: { height?: string; width?: string }) {
-  return <div className={`${height} ${width} animate-pulse rounded-md bg-black/10 `} aria-hidden />;
-}
-
-function shouldShowSkeleton(value: unknown, isGenerating: boolean) {
-  if (!isGenerating) return false;
-  if (typeof value === "string") return value.length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  return value === undefined || value === null;
 }
 
 function TitleField({
@@ -1669,66 +1801,6 @@ function DescriptionField({
           placeholder="Plain-language summary of how this resolves"
           value={value ?? ""}
         />
-      )}
-    </FieldShell>
-  );
-}
-
-function OutcomesField({
-  disabled,
-  error,
-  isGenerating,
-  onBlur,
-  onChange,
-  value,
-}: {
-  disabled: boolean;
-  error?: string;
-  isGenerating: boolean;
-  onBlur: () => void;
-  onChange: (value: string[]) => void;
-  value?: string[];
-}) {
-  const showSkeleton = shouldShowSkeleton(value, isGenerating);
-  const [first = "", second = ""] = value ?? [];
-
-  function update(index: 0 | 1, next: string) {
-    const updated = [first, second];
-    updated[index] = next;
-    onChange(updated);
-  }
-
-  return (
-    <FieldShell
-      error={error}
-      hint="Exactly two mutually exclusive outcomes."
-      icon={<Split className="size-4" aria-hidden />}
-      label="Binary outcomes"
-    >
-      {showSkeleton ? (
-        <div className="grid grid-cols-2 gap-2">
-          <FieldSkeleton />
-          <FieldSkeleton />
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-2" onBlur={onBlur}>
-          <Input
-            aria-invalid={error ? true : undefined}
-            aria-label="Outcome 1"
-            disabled={disabled}
-            onChange={(event) => update(0, event.currentTarget.value)}
-            placeholder="Yes"
-            value={first}
-          />
-          <Input
-            aria-invalid={error ? true : undefined}
-            aria-label="Outcome 2"
-            disabled={disabled}
-            onChange={(event) => update(1, event.currentTarget.value)}
-            placeholder="No"
-            value={second}
-          />
-        </div>
       )}
     </FieldShell>
   );
@@ -1970,47 +2042,6 @@ function SourcesField({
             Add {mode === "domains" ? "domain" : "URL"}
           </Button>
         </div>
-      )}
-    </FieldShell>
-  );
-}
-
-function DateField({
-  disabled,
-  error,
-  isGenerating,
-  onBlur,
-  onChange,
-  value,
-}: {
-  disabled: boolean;
-  error?: string;
-  isGenerating: boolean;
-  onBlur: () => void;
-  onChange: (value: string) => void;
-  value?: string;
-}) {
-  const showSkeleton = shouldShowSkeleton(value, isGenerating);
-  return (
-    <FieldShell
-      error={error}
-      hint="Earliest date the result can be checked (YYYY-MM-DD)."
-      icon={<CalendarDays className="size-4" aria-hidden />}
-      label="Earliest resolution"
-    >
-      {showSkeleton ? (
-        <FieldSkeleton />
-      ) : (
-        <Input
-          aria-invalid={error ? true : undefined}
-          disabled={disabled}
-          inputMode="numeric"
-          onBlur={onBlur}
-          onChange={(event) => onChange(event.currentTarget.value)}
-          placeholder="YYYY-MM-DD"
-          type="text"
-          value={value ?? ""}
-        />
       )}
     </FieldShell>
   );
