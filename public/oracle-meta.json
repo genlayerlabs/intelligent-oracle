@@ -15,8 +15,8 @@
       "chainId": 4221,
       "rpcUrl": "https://rpc.testnet-chain.genlayer.com",
       "readRpcUrl": "https://rpc.bradbury.genlayer.com",
-      "factoryAddress": null,
-      "sourceCheckAddress": null
+      "factoryAddress": "0x167D709A7Ff5c821e340086579609ccE49C6e2f4",
+      "sourceCheckAddress": "0x37B9D9c8A0256679cF2808a1227E4157d7e5BF54"
     },
     "testnetClarke": {
       "label": "Testnet Clarke",
