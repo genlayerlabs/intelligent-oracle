@@ -32,6 +32,7 @@ import {
   normalizeWalletError,
   type WalletRpcProvider,
 } from "@/lib/wallet-rpc";
+import { estimateWriteFees, failedExecution } from "@/lib/write-fees";
 
 type GenLayerClient = ReturnType<typeof createClient>;
 type GenLayerClientConfig = NonNullable<Parameters<typeof createClient>[0]>;
@@ -77,27 +78,6 @@ function normalizeReadError(network: NetworkConfig, error: unknown, fallback: st
   return message || fallback;
 }
 
-/** Leader receipt of a decided transaction, when it failed: the revert text to show. */
-function failedExecution(receipt: unknown): string | null {
-  const consensus = (receipt as { consensus_data?: { leader_receipt?: unknown } } | null)?.consensus_data;
-  const leader = Array.isArray(consensus?.leader_receipt) ? consensus?.leader_receipt[0] : consensus?.leader_receipt;
-  if (!leader || typeof leader !== "object") return null;
-  const record = leader as Record<string, unknown>;
-  const execution = String(record.execution_result ?? "").toUpperCase();
-  if (!execution || execution === "SUCCESS") return null;
-  try {
-    return JSON.stringify(leader, (_key, value) => (typeof value === "bigint" ? value.toString() : value));
-  } catch {
-    return execution;
-  }
-}
-
-/**
- * Networks with a fee policy (testnets, and hosted Studio too) reject transactions without
- * `fees`; `create_oracle` must also fund the child deploy message, which
- * estimateTransactionFeesForWrite returns as `messageAllocations`. Where no estimator exists
- * (policy off, older Studio), send none.
- */
 /** Decodes the revert text from a failed fee estimate (`cause.data.receipt.result`, base64). */
 export function simulatedRevert(error: unknown): string | null {
   let current: unknown = error;
@@ -117,17 +97,20 @@ export function simulatedRevert(error: unknown): string | null {
   return null;
 }
 
+/**
+ * Networks with a fee policy (testnets, and hosted Studio too) reject transactions without
+ * `fees`; `create_oracle` must also fund the child deploy message (see estimateWriteFees).
+ * Where no estimator exists (policy off, older Studio), send none.
+ */
 async function feesFor(client: GenLayerClient, network: NetworkConfig, call: WriteCall) {
   try {
     // The client's account (the wallet address) is the simulated sender.
-    const { distribution, feeValue, messageAllocations } = await client.estimateTransactionFeesForWrite(call);
-    return { fees: { distribution, feeValue, ...(messageAllocations ? { messageAllocations } : {}) } };
+    return await estimateWriteFees(client, call, { deploysChild: call.functionName === "create_oracle" });
   } catch (error) {
     // The estimator executes the call: a contract revert comes back as "execution failed"
     // with the leader receipt attached. Surface the tagged revert instead of a fee error.
     const revert = simulatedRevert(error);
     if (revert) throw new Error(revert);
-    if (/method.*(not found|does not exist)/i.test(errorText(error))) return {};
     throw new Error(`Unable to estimate fees on ${network.label}: ${errorText(error)}`);
   }
 }

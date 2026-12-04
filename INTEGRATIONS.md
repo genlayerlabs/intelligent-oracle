@@ -25,8 +25,8 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Endpoint**: `network.writeRpcUrl` — `genlayer-js/chains` default per network; `NEXT_PUBLIC_LOCALNET_RPC_URL` for localnet; `NEXT_PUBLIC_GENLAYER_RPC_URL` overrides the default network. The wallet is asked to add/switch to that chain
 - **Cadence**: per user action (create oracle, resolve, void lifecycle, SourceCheck)
 - **We consume**: tx hash; outcome read back through the read RPC
-- **Degrades**: localhost RPC on a public origin → hard error telling the deployer to set `NEXT_PUBLIC_GENLAYER_RPC_URL`; wallet cannot reach RPC → re-adds the chain once, then errors; fee estimation "method not found" → sends without fees; simulated revert → surfaced as the contract's tagged message
-- **Code**: `src/lib/use-genlayer.ts:206 (getWriteClient)`, `src/lib/use-genlayer.ts:227 (sendWrite)`, `src/lib/use-genlayer.ts:120 (feesFor)`, `src/lib/wallet-rpc.ts:122 (assertPublicRpcConfiguration)`, `src/lib/wallet-rpc.ts:128 (assertWalletRpcReachable)`
+- **Degrades**: localhost RPC on a public origin → hard error telling the deployer to set `NEXT_PUBLIC_GENLAYER_RPC_URL`; wallet cannot reach RPC → re-adds the chain once, then errors; fee estimation "method not found" → sends without fees; node cannot simulate the call ("Internal error", the public Bradbury node on web/LLM writes) → the fee policy's default budget; `create_oracle` estimate without a message allocation (Bradbury's `gen_call` reports no fee accounting) → adds a deploy-message allocation (~2 GEN budget, unused part refunded); simulated revert → surfaced as the contract's tagged message; testnet receipt `txExecutionResultName` other than `FINISHED_WITH_RETURN` → error (no revert text on testnets)
+- **Code**: `src/lib/use-genlayer.ts:189 (getWriteClient)`, `src/lib/use-genlayer.ts:210 (sendWrite)`, `src/lib/use-genlayer.ts:105 (feesFor)`, `src/lib/write-fees.ts:56 (estimateWriteFees)`, `src/lib/write-fees.ts:92 (failedExecution)`, `src/lib/wallet-rpc.ts:122 (assertPublicRpcConfiguration)`, `src/lib/wallet-rpc.ts:128 (assertWalletRpcReachable)`
 
 ### GenLayer node RPC, server-side proxy upstream
 - **App**: web app (route `/api/genlayer-rpc/[network]`)
@@ -90,9 +90,9 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Auth**: `PRIVATE_KEY` (signs locally; optional on Studio, where an ephemeral key is generated)
 - **Endpoint**: writes `${RPC_URL}` or the `genlayer-js/chains` default for `${NETWORK}`; reads `${GENLAYER_RPC}`, else `https://rpc.bradbury.genlayer.com` on Bradbury, else `RPC_URL`
 - **Cadence**: manual (`npm run deploy`, `npm run load-check` in `scripts/`)
-- **We consume**: receipts; writes the new factory to `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` in the root `.env.local`
+- **We consume**: receipts; writes the new factory to the network's `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` in the root `.env.local`
 - **Degrades**: missing key off Studio → exits; failed receipt → exits with the execution result
-- **Code**: `scripts/deploy.ts:45`, `scripts/deploy.ts:65 (rpc)`, `scripts/deploy.ts:163 (deploy)`
+- **Code**: `scripts/deploy.ts:58`, `scripts/deploy.ts:77 (rpc)`, `scripts/deploy.ts:175 (deploy)`
 
 ## Inbound — they call us
 
