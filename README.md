@@ -12,7 +12,7 @@ This repo previously shipped four moving parts behind a `docker-compose`: a Nuxt
 - `docker-compose.yml` → removed. Hosted GenLayer Studio (`https://studio.genlayer.com/api`) is the default; localnet is one env var away.
 - Server-side bridge signer key → removed. Create and resolve transactions are signed by the user's connected wallet.
 
-The Python contracts in `intelligent-contracts/` and the standalone deploy scripts in `scripts/` are unchanged.
+The contracts are now **Intelligent Oracle v2** (GenVM v0.6, Bradbury Phase 3 and Clarke): see [`intelligent-contracts/README.md`](intelligent-contracts/README.md) and [`intelligent-contracts/CONTRACT_API.md`](intelligent-contracts/CONTRACT_API.md). The app still targets the v1 subset of the ABI, which v2 keeps.
 
 ## Prerequisites
 
@@ -45,9 +45,9 @@ npm run dev
   - `/api/chat` — OpenRouter-backed streaming chat
 - `src/components` — React UI for landing, docs, wizard, and explorer
 - `src/lib` — shared validation, AI message parsing, GenLayer client hooks, and display helpers
-- `intelligent-contracts/` — GenLayer Python contracts
+- `intelligent-contracts/` — GenLayer Python contracts: `src/` modules, built into deployable `dist/` files by `build.py`
 - `scripts/` — separate npm package for factory deployment, kept outside root app commands
-- `test/` — Python E2E tests and seed helpers
+- `tests/direct/` — Python direct-mode contract tests (genlayer-test)
 
 ## Environment
 
@@ -92,17 +92,19 @@ npm run build
 Contract tests (Python):
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r test/requirements.txt
-python -m pytest test/
+python -m pip install -r tests/requirements.txt
+python -m pytest -c tests/pytest.ini tests/direct
 ```
 
 Contract linting:
 
 ```bash
-genvm-lint check intelligent-contracts/IntelligentOracle.py
-genvm-lint check intelligent-contracts/IntelligentOracleFactory.py
+python3 intelligent-contracts/build.py --check
+python -m pip install "genvm-linter==0.11.1rc2"
+export GENVM_REPO=genlayerlabs/genvm-manager GENVM_VERSION=v0.6.0-rc17
+for c in intelligent-contracts/dist/*.py; do genvm-lint check "$c"; done
 ```
 
 ## Factory Deployment

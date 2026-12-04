@@ -12,9 +12,9 @@ GenLayer Intelligent Oracle system — a single Next.js application for creating
 - `/docs` — branded Get Started page: try the hosted assistant first, then fork/deploy steps, then compact reference details.
 - `src/components` — React UI components for the public landing/docs pages, assistant wizard, and explorer.
 - `src/lib` — shared validation, AI message parsing, GenLayer hooks, and display helpers.
-- `intelligent-contracts/` — GenLayer Python contracts using `gl.Contract`, `gl.eq_principle.prompt_comparative`, `gl.nondet.web.render` (mode=text, wait_after_loaded=10s) for HTML sources, and `gl.nondet.exec_prompt`.
-- `scripts/` — separate npm package for factory deployment using `genlayer-js` 1.x. Keep it outside root app commands unless the user explicitly wants to deploy.
-- `test/` — Python E2E tests and seed helpers.
+- `intelligent-contracts/` — Intelligent Oracle v2 contracts for GenVM v0.6.0-rc17 (`py-genlayer:kzybg95x…`). Edit `src/`, run `python3 intelligent-contracts/build.py`, commit `dist/` too. Custom leader/validator consensus via `gl.vm.run_nondet`. ABI: `intelligent-contracts/CONTRACT_API.md`; errors: `intelligent-contracts/VERDICTS_AND_ERRORS.md`.
+- `scripts/` — separate npm package (`genlayer-js` 2.2.0) for factory deployment and `load-check` on studionet / localnet / testnetBradbury / testnetClarke. Keep it outside root app commands unless the user explicitly wants to deploy.
+- `tests/direct/` — Python direct-mode contract tests. CI: `.github/workflows/contracts.yml`.
 
 ## Build & Run
 
@@ -43,8 +43,8 @@ cd scripts && npm install && cp .env.example .env && npm run deploy
 Project-specific skills live in `.claude/skills/`. The GenLayer development skills were adapted from `genlayerlabs/skills` for this repo's layout:
 
 - `write-contract` — edit `intelligent-contracts/` safely and keep the app/deploy ABI aligned.
-- `genvm-lint` — run GenVM lint/schema/type checks against `intelligent-contracts/*.py`.
-- `direct-tests` — run and extend direct-mode pytest coverage under `test/`.
+- `genvm-lint` — run GenVM lint/schema/type checks against `intelligent-contracts/dist/*.py`.
+- `direct-tests` — run and extend direct-mode pytest coverage under `tests/direct/`.
 - `integration-tests` — plan intentional live Studio/testnet checks without treating them as routine verification.
 - `genlayer-cli` — inspect networks, accounts, receipts, schemas, and deployed contracts.
 - `deploy` — user-invoked factory deployment through the separate `scripts/` package.
@@ -60,8 +60,8 @@ Project-specific skills live in `.claude/skills/`. The GenLayer development skil
 
 - Frontend/runtime: Next.js 16 App Router, React 19, Tailwind v4.
 - AI: Vercel AI SDK v6, `@ai-sdk/react`, `@openrouter/ai-sdk-provider`. Default model `openai/gpt-5-mini`.
-- GenLayer: `genlayer-js` 1.x plus Python GenVM contracts.
-- Tests: Vitest for shared TypeScript helpers, pytest for contract E2E.
+- GenLayer: `genlayer-js` 1.x in the app (2.2.0 in `scripts/`) plus Python GenVM contracts.
+- Tests: Vitest for shared TypeScript helpers, pytest direct mode for contracts.
 - Observability: Vercel Web Analytics + Speed Insights, mounted in `src/app/layout.tsx`.
 
 ## Wizard Architecture (`src/components/wizard/wizard-page.tsx`)

@@ -15,9 +15,9 @@ This repo is a single root Next.js App Router application for creating and monit
   - `/api/chat`
 - `src/components` contains React UI components for the public landing/docs pages, wizard, and explorer.
 - `src/lib` contains shared validation, AI message parsing, GenLayer client hooks, transaction normalization, and display helpers.
-- `intelligent-contracts/` contains GenLayer Python contracts.
+- `intelligent-contracts/` contains the Intelligent Oracle v2 contracts: edit `src/`, then run `build.py` to regenerate the committed `dist/` files. ABI: `intelligent-contracts/CONTRACT_API.md`.
 - `scripts/` is a separate npm package for factory deployment. Keep it separate from root app commands unless the user explicitly wants to deploy.
-- `test/` contains Python direct-mode contract tests and helpers.
+- `tests/direct/` contains Python direct-mode contract tests (genlayer-test, GenVM v0.6.0-rc17).
 
 The old `bridge`, `explorer`, and `ui-wizard` app folders were intentionally removed during the Next.js migration. Do not recreate them.
 
@@ -41,16 +41,19 @@ npm run build
 Python contract tests:
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r test/requirements.txt
-python -m pytest test/ -v
+python -m pip install -r tests/requirements.txt
+python -m pytest -c tests/pytest.ini tests/direct
 ```
 
 GenVM lint:
 
 ```bash
-genvm-lint check intelligent-contracts/*.py
+python3 intelligent-contracts/build.py --check
+python -m pip install "genvm-linter==0.11.1rc2"
+export GENVM_REPO=genlayerlabs/genvm-manager GENVM_VERSION=v0.6.0-rc17
+for c in intelligent-contracts/dist/*.py; do genvm-lint check "$c"; done
 ```
 
 Factory deployment is user-invoked only:
@@ -87,15 +90,7 @@ Browser env vars:
 
 ## Contract ABI Caution
 
-The app and deploy script depend on these public contract methods:
-
-- Registry `__init__(intelligent_oracle_code: str)`
-- Registry `create_new_prediction_market(...)`
-- Registry `get_contract_addresses()`
-- Oracle `__init__(prediction_market_id, title, description, potential_outcomes, rules, data_source_domains, resolution_urls, earliest_resolution_date)`
-- Oracle `resolve(evidence_url: str = "")`
-- Oracle `get_dict()`
-- Oracle `get_status()`
+The public ABI is documented in `intelligent-contracts/CONTRACT_API.md`; the app, `scripts/deploy.ts`, `public/skill.md` and keepers depend on it. The app still calls the v1 subset (`create_new_prediction_market`, `get_contract_addresses`, `resolve`, `get_dict`, `get_status`), which v2 keeps.
 
 If any of these change, update the GenLayer hooks, deploy script, and Python tests together.
 
