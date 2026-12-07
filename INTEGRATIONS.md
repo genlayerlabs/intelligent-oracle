@@ -11,22 +11,22 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 - **Direction**: read
 - **Transport**: JSON-RPC
 - **Auth**: none
-- **Endpoint**: per network, resolved in `getNetworkConfig`. Studio / localnet: same URL as the chain RPC (`NEXT_PUBLIC_GENLAYER_RPC_URL` / `NEXT_PUBLIC_LOCALNET_RPC_URL` override, else the `genlayer-js/chains` default). Bradbury: `NEXT_PUBLIC_BRADBURY_READ_RPC_URL`, else `NEXT_PUBLIC_GENLAYER_READ_RPC_URL` (default network only), else `https://rpc.bradbury.genlayer.com`. Clarke: `NEXT_PUBLIC_CLARKE_READ_RPC_URL` (no built-in default). Studio/localnet are called directly from the browser; Bradbury/Clarke go through the same-origin proxy `/api/genlayer-rpc/<network>` (node RPCs send no CORS headers)
-- **Cadence**: per page view / per action; receipt polling every 3 s, up to 200 retries (~10 min) per write
+- **Endpoint**: per network, resolved in `getNetworkConfig`. Studio / localnet: same URL as the chain RPC (`NEXT_PUBLIC_GENLAYER_RPC_URL` / `NEXT_PUBLIC_LOCALNET_RPC_URL` override, else the `genlayer-js/chains` default). Bradbury: `NEXT_PUBLIC_BRADBURY_READ_RPC_URL`, else `NEXT_PUBLIC_GENLAYER_READ_RPC_URL` (legacy target network only, see below), else `https://rpc.bradbury.genlayer.com`. Clarke: `NEXT_PUBLIC_CLARKE_READ_RPC_URL` (no built-in default). Studio/localnet are called directly from the browser; Bradbury/Clarke go through the same-origin proxy `/api/genlayer-rpc/<network>` (node RPCs send no CORS headers)
+- **Cadence**: per page view / per action; explorer refresh reads at most 4 oracles in parallel and skips cached final (Resolved/Void) oracles; reads retry with exponential backoff on HTTP 429 / rate limit (hosted Studio allows ~30 requests/min per client); a legacy-alias factory gets one `get_oracle_count` probe per session; receipt polling every 3 s, up to 200 retries (~10 min) per write
 - **We consume**: `gen_call` reads (`get_dict`, `get_attempt_count`, `get_attempt`, factory `get_contract_addresses` / `get_oracle_count` / `get_oracle`, SourceCheck `get_verdict`), fee estimates, transaction receipts (`waitUntil: "decided"`)
-- **Degrades**: no read URL for the network → UI shows "No GenLayer node RPC is configured for <network> reads." and every read/write throws; RPC errors surface as the hook's `lastError`
-- **Code**: `src/lib/genlayer-config.ts:145 (getNetworkConfig)`, `src/lib/genlayer-config.ts:202 (getBrowserReadEndpoint)`, `src/lib/use-genlayer.ts:170 (readClient)`, `src/lib/use-genlayer.ts:242 (waitForTransactionReceipt)`
+- **Degrades**: no read URL for the network → UI shows "No GenLayer node RPC is configured for <network> reads." and every read/write throws; RPC errors surface as the hook's `lastError`; a failed explorer refresh keeps the cached rows (rows never read show `Unavailable`, not `Deploying`)
+- **Code**: `src/lib/genlayer-config.ts:285 (getNetworkConfig)`, `src/lib/genlayer-config.ts:337 (getBrowserReadEndpoint)`, `src/lib/use-genlayer.ts:151 (readClient)`, `src/lib/use-genlayer.ts:324 (refreshOracles)`, `src/lib/rpc-throttle.ts:33 (withRetry)`, `src/lib/factory-check.ts:39 (checkV2Factory)`
 
 ### GenLayer chain RPC, writes via the user's wallet (GenLayer network, per network)
 - **App**: web app
 - **Direction**: write
 - **Transport**: on-chain tx
 - **Auth**: user's wallet signature (EIP-1193 provider from Privy/wagmi); no server key
-- **Endpoint**: `network.writeRpcUrl` — `genlayer-js/chains` default per network; `NEXT_PUBLIC_LOCALNET_RPC_URL` for localnet; `NEXT_PUBLIC_GENLAYER_RPC_URL` overrides the default network. The wallet is asked to add/switch to that chain
+- **Endpoint**: `network.writeRpcUrl` — `genlayer-js/chains` default per network; `NEXT_PUBLIC_LOCALNET_RPC_URL` for localnet; `NEXT_PUBLIC_GENLAYER_RPC_URL` overrides the legacy target network (`NEXT_PUBLIC_GENLAYER_NETWORK`, or `studionet` when unset) and is ignored when its host is a known RPC of another network. The wallet is asked to add/switch to that chain
 - **Cadence**: per user action (create oracle, resolve, void lifecycle, SourceCheck)
 - **We consume**: tx hash; outcome read back through the read RPC
 - **Degrades**: localhost RPC on a public origin → hard error telling the deployer to set `NEXT_PUBLIC_GENLAYER_RPC_URL`; wallet cannot reach RPC → re-adds the chain once, then errors; fee estimation "method not found" → sends without fees; node cannot simulate the call ("Internal error", the public Bradbury node on web/LLM writes) or its own web request failed (e.g. `SENDING_REQUEST` to publish.x.com) → the fee policy's default budget; any other simulated revert on a testnet (no reason given) → readable error, nothing sent; `create_oracle` estimate without a message allocation (Bradbury's `gen_call` reports no fee accounting) → adds a deploy-message allocation (~2 GEN budget, unused part refunded); simulated revert → surfaced as the contract's tagged message; LEADER_TIMEOUT / VALIDATORS_TIMEOUT → keeps waiting up to 10 min while the round rotates; testnet receipt `txExecutionResultName` other than `FINISHED_WITH_RETURN` → error with the tagged revert decoded from `eqBlocksOutputs`
-- **Code**: `src/lib/use-genlayer.ts:194 (getWriteClient)`, `src/lib/use-genlayer.ts:215 (sendWrite)`, `src/lib/use-genlayer.ts:105 (feesFor)`, `src/lib/write-fees.ts:67 (estimateWriteFees)`, `src/lib/write-fees.ts:117 (waitForDecision)`, `src/lib/write-fees.ts:150 (failedExecution)`, `src/lib/wallet-rpc.ts:122 (assertPublicRpcConfiguration)`, `src/lib/wallet-rpc.ts:128 (assertWalletRpcReachable)`
+- **Code**: `src/lib/use-genlayer.ts:236 (getWriteClient)`, `src/lib/use-genlayer.ts:257 (sendWrite)`, `src/lib/use-genlayer.ts:118 (feesFor)`, `src/lib/write-fees.ts:67 (estimateWriteFees)`, `src/lib/write-fees.ts:117 (waitForDecision)`, `src/lib/write-fees.ts:150 (failedExecution)`, `src/lib/wallet-rpc.ts:122 (assertPublicRpcConfiguration)`, `src/lib/wallet-rpc.ts:128 (assertWalletRpcReachable)`
 
 ### GenLayer node RPC, server-side proxy upstream
 - **App**: web app (route `/api/genlayer-rpc/[network]`)
@@ -112,12 +112,12 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 
 ## On-chain
 
-- **Networks**: `studionet`, `localnet`, `testnetBradbury`, `testnetClarke` (ids and chain RPCs from `genlayer-js/chains`); default by `NEXT_PUBLIC_GENLAYER_NETWORK` (fallback `studionet`); the user can switch. Bradbury and Clarke share one wallet chain id
+- **Networks**: `studionet`, `localnet`, `testnetBradbury`, `testnetClarke` (ids and chain RPCs from `genlayer-js/chains`); default by `NEXT_PUBLIC_GENLAYER_NETWORK`, else `defaultNetwork` in `public/oracle-meta.json` (`testnetBradbury`); the user can switch. Bradbury and Clarke share one wallet chain id
 - **Contracts**: `IntelligentOracleFactory` (v2; `create_oracle(kind, params)`, kinds `web` and `tweet_proxy`), the per-market oracles it creates (`resolve_with_attempt`, `announce_void`, `cancel_void`, `execute_void`, `expire`, `set_anchor`, `get_dict`, `get_outcome_code`, `get_attempt*`), and an optional advisory **SourceCheck** contract (`check(url, claim)`, `get_verdict(url, claim)`). SourceCheck source is not in this repo
-- **Address source of truth**: env only — factory per network in `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS`, with `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (legacy alias `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`) for the default network; SourceCheck in `NEXT_PUBLIC_*_SOURCE_CHECK_ADDRESS`. No deployments file. Oracle addresses come from the factory at runtime and are cached in browser storage
+- **Address source of truth**: per network, in order: `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS`; then `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (legacy alias `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`) for the legacy target network, used only if it answers `get_oracle_count` (a v2-only view; a v1 factory is ignored with a console warning); then `public/oracle-meta.json` (bundled at build time). SourceCheck: `NEXT_PUBLIC_*_SOURCE_CHECK_ADDRESS`, else `oracle-meta.json`. Oracle addresses come from the factory at runtime and are cached in browser storage
 - **Signing**: the app never holds a key (user wallet); the deploy script signs with `PRIVATE_KEY`
 - **SDK**: `genlayer-js` (app `^2.2.0`, script `2.2.0`), `viem`, `wagmi`
-- **Code**: `src/lib/genlayer-config.ts:121 (factoryValue)`, `src/lib/use-genlayer.ts:340 (create_oracle)`, `src/lib/use-genlayer.ts:394 (resolveOracle)`, `src/lib/use-genlayer.ts:403 (callOracle)`, `src/lib/use-genlayer.ts:409 (readSourceVerdict)`, `intelligent-contracts/src/common/oracle_base.py:170`
+- **Code**: `src/lib/genlayer-config.ts:241 (resolveFactory)`, `src/lib/factory-check.ts:74 (resolveEffectiveFactory)`, `src/lib/use-genlayer.ts:393 (create_oracle)`, `src/lib/use-genlayer.ts:447 (resolveOracle)`, `src/lib/use-genlayer.ts:456 (callOracle)`, `src/lib/use-genlayer.ts:462 (readSourceVerdict)`, `intelligent-contracts/src/common/oracle_base.py:170`
 
 ## Environment variables
 
@@ -128,13 +128,13 @@ Three deployables share this repo: the **web app** (Next.js, `src/`), the **depl
 | `OPENROUTER_BASE_URL` | OpenRouter base URL | no | `https://openrouter.ai/api/v1` |
 | `ALLOWED_ORIGINS` | CORS allowlist for `/api/chat` | no | none (same-origin only) |
 | `EVIDENCE_PROXY_URL_TEMPLATE` | default `tweet_proxy` evidence template suggested by the assistant | no | none (user fills it in) |
-| `NEXT_PUBLIC_GENLAYER_NETWORK` | default network | no | `studionet` |
-| `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` | factory, default network | yes unless a per-network var is set | — |
+| `NEXT_PUBLIC_GENLAYER_NETWORK` | default network; also the target of the legacy un-prefixed vars | no | `oracle-meta.json` `defaultNetwork` (`testnetBradbury`) |
+| `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` | legacy alias: factory for `NEXT_PUBLIC_GENLAYER_NETWORK` (or `studionet` when unset); ignored unless it is a v2 factory | no | `oracle-meta.json` |
 | `NEXT_PUBLIC_IC_REGISTRY_ADDRESS` | legacy alias of the above | no | — |
-| `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` | factory per network | no | — (network shows a config error) |
-| `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_SOURCE_CHECK_ADDRESS` | SourceCheck per network | no | — (source badge hidden) |
-| `NEXT_PUBLIC_GENLAYER_RPC_URL` | chain RPC override, default network | no | `genlayer-js/chains` |
-| `NEXT_PUBLIC_GENLAYER_READ_RPC_URL` | node RPC override, default non-Studio network | no | — |
+| `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` | factory per network | no | `oracle-meta.json`, else the network shows a config error |
+| `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_SOURCE_CHECK_ADDRESS` | SourceCheck per network | no | `oracle-meta.json`, else the source badge is hidden |
+| `NEXT_PUBLIC_GENLAYER_RPC_URL` | legacy chain RPC override for `NEXT_PUBLIC_GENLAYER_NETWORK` (or `studionet` when unset); ignored if its host serves another network | no | `genlayer-js/chains` |
+| `NEXT_PUBLIC_GENLAYER_READ_RPC_URL` | legacy node RPC override, same target rule, non-Studio networks | no | — |
 | `NEXT_PUBLIC_BRADBURY_READ_RPC_URL` | Bradbury node RPC | no | `https://rpc.bradbury.genlayer.com` |
 | `NEXT_PUBLIC_CLARKE_READ_RPC_URL` | Clarke node RPC | yes to read Clarke | — |
 | `NEXT_PUBLIC_LOCALNET_RPC_URL` | localnet RPC | no | `genlayer-js/chains` |

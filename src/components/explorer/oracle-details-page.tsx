@@ -2,7 +2,7 @@
 
 import { Ban, Clock, ExternalLink, Hourglass, RefreshCw, Rocket, Undo2 } from "lucide-react";
 import type { Address } from "genlayer-js/types";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddressText } from "@/components/address";
 import { AppHeader } from "@/components/app-header";
 import { BrandMark } from "@/components/brand/brand-mark";
@@ -70,8 +70,8 @@ function sameAddress(a?: string, b?: string) {
 export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
   const {
     network,
-    ready,
-    configError,
+    readReady,
+    readConfigError,
     oracles,
     loading,
     lastError,
@@ -105,31 +105,47 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
   const isTweet = oracle?.kind === "tweet_proxy";
   const anchorMissing = Boolean(isTweet && oracle?.anchor_required && !oracle?.anchor_url);
 
+  // A network switch starts over: nothing read on the previous network (the oracle, or a
+  // "contract not found" error) carries over to the new one.
+  const activeNetwork = useRef(network.id);
+  useEffect(() => {
+    if (activeNetwork.current === network.id) return;
+    activeNetwork.current = network.id;
+    setOracle(undefined);
+    setDetailsError("");
+    setActionError("");
+    setActionNotice("");
+  }, [network.id]);
+
   useEffect(() => {
     const cached = oracles.find((item) => item.address.toLowerCase() === address.toLowerCase());
     if (cached) setOracle((current) => current ?? cached);
   }, [address, oracles]);
 
+  // Reading a known address needs only a read endpoint, not a factory.
   const refreshOracle = useCallback(async () => {
-    if (!ready) return;
+    if (!readReady) return;
     const oracleAddress = address as Address;
+    const networkId = network.id;
     try {
       const fresh = await fetchOracle(oracleAddress);
       // get_dict carries the attempts too; read them through get_attempt when it did not.
       if (fresh.attempt_count > fresh.attempts.length) {
         fresh.attempts = await fetchAttempts(oracleAddress);
       }
+      if (activeNetwork.current !== networkId) return;
       setOracle(fresh);
       setDetailsError("");
     } catch (error) {
+      if (activeNetwork.current !== networkId) return;
       const message = error instanceof Error ? error.message : "Unable to refresh oracle details.";
       setDetailsError(oracle?.deploying ? "" : message);
     }
     setNow(Date.now());
-  }, [address, fetchAttempts, fetchOracle, oracle?.deploying, ready]);
+  }, [address, fetchAttempts, fetchOracle, network.id, oracle?.deploying, readReady]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!readReady) return;
     // Stop polling once the oracle is final (Resolved or Void). Error is retryable in v2.
     if (status?.final) return;
     let cancelled = false;
@@ -143,7 +159,7 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
       window.clearInterval(interval);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status?.final, ready, address, network.id]);
+  }, [status?.final, readReady, address, network.id]);
 
   function requireWallet() {
     if (walletConnected) return true;
@@ -260,7 +276,7 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" onClick={() => void refreshOracle()} disabled={!ready || loading} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
+              <Button type="button" variant="outline" onClick={() => void refreshOracle()} disabled={!readReady || loading} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
                 {loading ? <Spinner /> : <RefreshCw className="size-4" aria-hidden />}
                 Refresh
               </Button>
@@ -290,7 +306,7 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
           ) : null}
         </header>
 
-        {[configError, lastError, detailsError, actionError].filter((value, index, all) => value && all.indexOf(value) === index).map((message) => (
+        {[readConfigError, lastError, detailsError, actionError].filter((value, index, all) => value && all.indexOf(value) === index).map((message) => (
           <div key={message} className="mt-6 rounded-md border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
             {message}
           </div>
@@ -303,7 +319,7 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
 
         {!oracle ? (
           <div className="brand-surface mt-6 flex min-h-72 items-center justify-center gap-2 rounded-md text-sm text-black/55">
-            {ready ? (
+            {readReady || !readConfigError ? (
               <>
                 <Spinner />
                 Loading oracle details
@@ -311,7 +327,7 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
             ) : (
               <div className="max-w-md text-center">
                 <p className="font-medium text-black">Network configuration required</p>
-                <p className="mt-1">{configError}</p>
+                <p className="mt-1">{readConfigError}</p>
               </div>
             )}
           </div>

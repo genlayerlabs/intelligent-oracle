@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildInitialPrompt } from "@/lib/assistant-prompt";
+import { buildInitialPrompt, editorialSourceDomains } from "@/lib/assistant-prompt";
+import { catalogLookup } from "@/lib/sources-catalog";
 
 describe("assistant prompt", () => {
   const prompt = buildInitialPrompt({ today: new Date("2027-01-10T00:00:00Z") });
@@ -17,5 +18,23 @@ describe("assistant prompt", () => {
   it("uses a configured evidence proxy or asks for one", () => {
     expect(prompt).toContain("No default evidence proxy is configured");
     expect(buildInitialPrompt({ evidenceProxyUrl: "https://proxy.example/p?url={url}" })).toContain('Use evidenceProxyUrl "https://proxy.example/p?url={url}"');
+  });
+
+  it("names editorial picks the catalogue marks unreachable", () => {
+    expect(editorialSourceDomains()).toContain("espn.com");
+    const lookup = catalogLookup({
+      generatedAt: "x",
+      count: 2,
+      sources: [
+        { source: "flashscore.com", status: "blocked" },
+        { source: "foxsports.com", status: "alt", alternative: "espn.com" },
+        { source: "espn.com", status: "direct" },
+      ],
+    });
+    const withCatalog = buildInitialPrompt({ catalogLookup: lookup });
+    expect(withCatalog).toContain("flashscore.com (blocked: pick another source)");
+    expect(withCatalog).toContain("foxsports.com (use espn.com instead)");
+    expect(withCatalog).not.toContain("espn.com (blocked");
+    expect(prompt).not.toContain("currently marks these topic picks");
   });
 });

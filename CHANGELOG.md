@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 contracts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) through
 `contract_version` in `get_dict()`.
 
+## [2.0.1] - 2026-12-07
+
+Production configuration fixes for the v2 web app. No contract changes.
+
+### Changed
+
+- **Bradbury is the default network.** `public/oracle-meta.json` sets `defaultNetwork` to
+  `testnetBradbury`, and the app uses it when `NEXT_PUBLIC_GENLAYER_NETWORK` is unset.
+- **`oracle-meta.json` is the fallback for addresses.** The app bundles it at build time and
+  uses its per-network `factoryAddress` and `sourceCheckAddress` when no env var is set for
+  that network. A deployment with no GenLayer env works on Bradbury and Studio.
+- **Studio v2 factory published.** `oracle-meta.json` lists
+  `0x71AF97a9F5a040E033E1578270C10e4BEaDb27be` for `studionet`.
+- **Legacy single-network variables are scoped.** `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS`
+  (`NEXT_PUBLIC_IC_REGISTRY_ADDRESS`), `NEXT_PUBLIC_GENLAYER_RPC_URL` and
+  `NEXT_PUBLIC_GENLAYER_READ_RPC_URL` apply to `NEXT_PUBLIC_GENLAYER_NETWORK`, or to
+  `studionet` when it is unset, never to the bundled default. An RPC override whose host is a
+  known RPC of another network is ignored, so Studio's URL can no longer become Bradbury's
+  wallet RPC.
+
+### Fixed
+
+- **v1 factory guard.** A factory from the legacy variable is used only if it answers
+  `get_oracle_count` (a view only the v2 factory has). A v1 factory is ignored with a console
+  warning and the published v2 factory is used instead. The verdict is cached per session.
+- **Oracle pages need no factory.** `/oracle/[address]` reads with only a read RPC, so a
+  known oracle loads on any network with a node RPC.
+- **No stale errors across networks.** Reads wait until `?network=` (or the stored choice) is
+  applied, so a page opened with `?network=` never fetches from the default network first.
+  A network switch clears the oracle page's errors and drops late answers from the previous
+  network.
+- **Studio rate limit.** The explorer reads at most 4 oracles at once, skips cached final
+  oracles (Resolved/Void), and retries reads with backoff on HTTP 429 / rate-limit errors. A
+  failed refresh keeps the cached rows instead of showing them as "Untitled / Deploying".
+- **Assistant sources.** The prompt names the editorial topic picks that the sources
+  catalogue currently marks blocked or rerouted.
+- `public/skill.md` no longer shows Bradbury with `factoryAddress: null`.
+
 ## [2.0.0] - 2026-12-04
 
 Intelligent Oracle v2: new contracts for GenVM v0.6 (Testnet Bradbury Phase 3 and Clarke),

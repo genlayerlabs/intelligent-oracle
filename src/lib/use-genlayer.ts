@@ -2,13 +2,14 @@
 
 import { createClient } from "genlayer-js";
 import type { Address, CalldataEncodable, TransactionHash } from "genlayer-js/types";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccount, useChainId } from "wagmi";
 import {
   extractReturnedAddress,
   getBrowserReadEndpoint,
   type NetworkConfig,
 } from "@/lib/genlayer-config";
+import { needsFactoryCheck, resolveEffectiveFactory, type EffectiveFactory } from "@/lib/factory-check";
 import { useNetwork } from "@/lib/network-context";
 import {
   formatValidationError,
@@ -23,6 +24,7 @@ import {
   type Oracle,
   type OracleAttempt,
 } from "@/lib/oracle-state";
+import { isRateLimitError, isTransientRpcError, mapSettledWithLimit, withRetry } from "@/lib/rpc-throttle";
 import type { CreateOracleResult, OracleConfig } from "@/lib/types";
 import {
   addOrUpdateWalletChain,
@@ -42,25 +44,36 @@ type WriteCall = { address: Address; functionName: string; args: CalldataEncodab
 const RECEIPT_INTERVAL_MS = 3000;
 const RECEIPT_RETRIES = 200; // ~10 minutes: testnet consensus is slower than Studio
 const DEPLOY_POLL_MS = 10_000;
+/** Parallel reads per refresh: Studio allows about 30 requests a minute per client. */
+const READ_CONCURRENCY = 4;
 
-function storageKey(network: NetworkConfig) {
-  return `io-explorer.oracles.${network.id}.${network.factoryAddress ?? "none"}`;
+function storageKey(network: NetworkConfig, factoryAddress: Address | undefined) {
+  return `io-explorer.oracles.${network.id}.${factoryAddress ?? "none"}`;
 }
 
-function loadCachedOracles(network: NetworkConfig): Oracle[] {
+function loadCachedOracles(key: string): Oracle[] {
   if (typeof window === "undefined") return [];
   try {
-    const cached = window.localStorage.getItem(storageKey(network));
+    const cached = window.localStorage.getItem(key);
     return cached ? (JSON.parse(cached) as Oracle[]) : [];
   } catch {
-    window.localStorage.removeItem(storageKey(network));
+    window.localStorage.removeItem(key);
     return [];
   }
 }
 
-function saveCachedOracles(network: NetworkConfig, oracles: Oracle[]) {
+function saveCachedOracles(key: string, oracles: Oracle[]) {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(storageKey(network), JSON.stringify(oracles));
+  try {
+    window.localStorage.setItem(key, JSON.stringify(oracles));
+  } catch {
+    // Quota exceeded: the list still shows; it is just not cached.
+  }
+}
+
+/** A final oracle (Resolved / Void) never changes again: no need to read it on every refresh. */
+function isSettled(oracle: Oracle | undefined): oracle is Oracle {
+  return Boolean(oracle && !oracle.deploying && (oracle.status === "Resolved" || oracle.status === "Void"));
 }
 
 function errorText(error: unknown) {
@@ -69,8 +82,8 @@ function errorText(error: unknown) {
 
 function normalizeReadError(network: NetworkConfig, error: unknown, fallback: string) {
   const message = errorText(error);
-  if (/server busy|execution slots occupied|retry later|429/i.test(message)) {
-    return `The ${network.label} RPC is busy. Wait a moment, then refresh.`;
+  if (isRateLimitError(error)) {
+    return `The ${network.label} RPC is busy or rate limiting. Wait a moment, then refresh.`;
   }
   if (/failed to fetch|network|fetch failed|unreachable/i.test(message)) {
     return `Unable to reach the ${network.label} RPC. Check the RPC URL or try again in a moment.`;
@@ -121,8 +134,7 @@ async function feesFor(client: GenLayerClient, network: NetworkConfig, call: Wri
 }
 
 export function useGenLayer() {
-  const { network } = useNetwork();
-  const factoryAddress = network.factoryAddress;
+  const { network, resolved: networkResolved } = useNetwork();
   const invalidFactoryAddress = network.invalidFactoryAddress;
   const readEndpoint = useMemo(
     () => getBrowserReadEndpoint(network, typeof window === "undefined" ? undefined : window.location.origin),
@@ -130,30 +142,60 @@ export function useGenLayer() {
   );
   const { address: walletAddress, connector, isConnected } = useAccount();
   const chainId = useChainId();
-  const ready = Boolean(factoryAddress && readEndpoint);
   const walletConnected = Boolean(isConnected && walletAddress && connector);
   const wrongNetwork = walletConnected && chainId !== network.chainId;
   const [oracles, setOracles] = useState<Oracle[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastError, setLastError] = useState("");
 
-  const configError = invalidFactoryAddress
-    ? "Factory address is invalid."
-    : !factoryAddress
-      ? `No Intelligent Oracle v2 factory is configured for ${network.label}.`
-      : !readEndpoint
-        ? `No GenLayer node RPC is configured for ${network.label} reads.`
-        : "";
-
-  useEffect(() => {
-    setOracles(loadCachedOracles(network));
-    setLastError("");
-  }, [network]);
-
   const readClient = useMemo(
     () => (readEndpoint ? createClient({ chain: network.chain, endpoint: readEndpoint }) : null),
     [network, readEndpoint],
   );
+
+  // A factory from the legacy un-prefixed env var must prove it is v2 first (factory-check).
+  const factoryCheckKey = needsFactoryCheck(network) ? `${network.id}:${network.factoryAddress}` : "";
+  const [checkedFactory, setCheckedFactory] = useState<{ key: string; result: EffectiveFactory } | null>(null);
+  useEffect(() => {
+    if (!factoryCheckKey || !readClient || !networkResolved) return;
+    let cancelled = false;
+    void resolveEffectiveFactory(network, (address) => readClient.readContract({ address, functionName: "get_oracle_count", args: [] }))
+      .then((result) => {
+        if (!cancelled) setCheckedFactory({ key: factoryCheckKey, result });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [factoryCheckKey, network, networkResolved, readClient]);
+  const factoryCheck = factoryCheckKey
+    ? (checkedFactory?.key === factoryCheckKey ? checkedFactory.result : null)
+    : { address: network.factoryAddress };
+  const factoryChecking = Boolean(factoryCheckKey && !factoryCheck && readClient);
+  const factoryAddress = factoryCheck?.address ?? (factoryCheckKey && !readClient ? network.metaFactoryAddress : undefined);
+
+  /** Reads of a known oracle need only a read endpoint (and the final network choice). */
+  const readReady = networkResolved && Boolean(readEndpoint);
+  /** Listing and creating also need the factory. */
+  const ready = readReady && Boolean(factoryAddress);
+
+  const readConfigError = !readEndpoint ? `No GenLayer node RPC is configured for ${network.label} reads.` : "";
+  const configError = readConfigError
+    || (invalidFactoryAddress
+      ? "Factory address is invalid."
+      : !factoryAddress && !factoryChecking && networkResolved
+        ? factoryCheck?.rejected
+          ? `The configured factory ${factoryCheck.rejected} is not an Intelligent Oracle v2 factory, and none is published for ${network.label}.`
+          : `No Intelligent Oracle v2 factory is configured for ${network.label}.`
+        : "");
+
+  const cacheKey = storageKey(network, factoryAddress);
+  // The network/factory the latest render targets: late answers for another one are dropped.
+  const activeKey = useRef(cacheKey);
+  useEffect(() => {
+    activeKey.current = cacheKey;
+    setOracles(loadCachedOracles(cacheKey));
+    setLastError("");
+  }, [cacheKey]);
 
   const requireReadClient = useCallback(() => {
     if (!readClient) throw new Error(configError || "Reads are not configured.");
@@ -237,66 +279,93 @@ export function useGenLayer() {
   }, [getWriteClient, network, requireReadClient]);
 
   const upsertOracle = useCallback((oracle: Oracle) => {
+    if (activeKey.current !== cacheKey) return;
     setOracles((current) => {
       const next = current.some((item) => item.address.toLowerCase() === oracle.address.toLowerCase())
         ? current.map((item) => (item.address.toLowerCase() === oracle.address.toLowerCase() ? oracle : item))
         : [...current, oracle];
-      saveCachedOracles(network, next);
+      saveCachedOracles(cacheKey, next);
       return next;
     });
-  }, [network]);
+  }, [cacheKey]);
+
+  /** One read, retried with backoff when the RPC rate-limits (Studio: ~30 requests a minute). */
+  const read = useCallback(async (address: Address, functionName: string, args: CalldataEncodable[] = []) => {
+    if (!readReady) throw new Error(readConfigError || "Reads are not configured.");
+    const client = requireReadClient();
+    return withRetry(() => client.readContract({ address, functionName, args }));
+  }, [readConfigError, readReady, requireReadClient]);
 
   const fetchOracle = useCallback(async (address: Address) => {
+    const key = cacheKey;
     try {
-      const result = await requireReadClient().readContract({ address, functionName: "get_dict", args: [] });
+      const result = await read(address, "get_dict");
       const oracle = normalizeOracle(address, result);
       upsertOracle(oracle);
       return oracle;
     } catch (error) {
       const message = normalizeReadError(network, error, "Unable to fetch oracle.");
-      setLastError(message);
+      if (activeKey.current === key) setLastError(message);
       throw new Error(message);
     }
-  }, [network, requireReadClient, upsertOracle]);
+  }, [cacheKey, network, read, upsertOracle]);
 
   /** The on-chain attempt log (W4): works on every network, unlike Studio's tx history. */
   const fetchAttempts = useCallback(async (address: Address): Promise<OracleAttempt[]> => {
-    const client = requireReadClient();
-    const count = Number(await client.readContract({ address, functionName: "get_attempt_count", args: [] }));
+    const count = Number(await read(address, "get_attempt_count"));
     const indexes = Array.from({ length: Number.isFinite(count) ? count : 0 }, (_, index) => index);
-    const raw = await Promise.all(indexes.map((index) => client.readContract({ address, functionName: "get_attempt", args: [BigInt(index)] })));
-    return raw.map((value, index) => normalizeAttempt(value, index));
-  }, [requireReadClient]);
+    const settled = await mapSettledWithLimit(indexes, READ_CONCURRENCY, (index) => read(address, "get_attempt", [BigInt(index)]));
+    return settled.map((outcome, index) => {
+      if (outcome.status === "rejected") throw outcome.reason;
+      return normalizeAttempt(outcome.value, index);
+    });
+  }, [read]);
 
   const refreshOracles = useCallback(async () => {
-    if (configError) {
-      setLastError(configError);
+    if (!ready) {
+      if (configError) setLastError(configError);
       return;
     }
+    const key = cacheKey;
     setLoading(true);
     setLastError("");
     try {
-      const client = requireReadClient();
-      const result = await client.readContract({ address: factoryAddress!, functionName: "get_contract_addresses", args: [] });
+      const result = await read(factoryAddress!, "get_contract_addresses");
       const addresses = Array.isArray(result) ? (result as Address[]) : [];
-      const cached = loadCachedOracles(network);
-      const settled = await Promise.allSettled(
-        addresses.map(async (address) => normalizeOracle(address, await client.readContract({ address, functionName: "get_dict", args: [] }))),
-      );
+      const cached = loadCachedOracles(key);
+      const cachedFor = (address: Address) => cached.find((item) => item.address.toLowerCase() === address.toLowerCase());
+      // Final oracles never change: reuse the cached row instead of spending a request on it.
+      const settled = await mapSettledWithLimit(addresses, READ_CONCURRENCY, async (address) => {
+        const previous = cachedFor(address);
+        if (isSettled(previous)) return previous;
+        return normalizeOracle(address, await read(address, "get_dict"));
+      });
+      let unreadable = 0;
       const next = settled.map((outcome, index) => {
         if (outcome.status === "fulfilled") return outcome.value;
+        const previous = cachedFor(addresses[index]);
+        // Keep what we knew: a failed read is not a state change.
+        if (previous) return previous;
+        if (isTransientRpcError(outcome.reason)) {
+          unreadable += 1;
+          return { ...normalizeOracle(addresses[index], {}), status: "Unavailable" };
+        }
         // Registered but not readable yet: the child deploy runs after the create tx finalizes.
-        const previous = cached.find((item) => item.address.toLowerCase() === addresses[index].toLowerCase());
-        return previous ? { ...previous, deploying: previous.deploying ?? true } : { ...normalizeOracle(addresses[index], {}), deploying: true };
+        return { ...normalizeOracle(addresses[index], {}), deploying: true };
       });
+      if (activeKey.current !== key) return;
       setOracles(next);
-      saveCachedOracles(network, next);
+      saveCachedOracles(key, next.filter((oracle) => oracle.status !== "Unavailable"));
+      if (unreadable > 0) {
+        setLastError(`${unreadable} market${unreadable === 1 ? "" : "s"} could not be read: the ${network.label} RPC is busy or rate limiting. Refresh in a minute.`);
+      }
     } catch (error) {
-      setLastError(normalizeReadError(network, error, "Unable to refresh markets."));
+      // The cached rows stay on screen; only the error is new.
+      if (activeKey.current === key) setLastError(normalizeReadError(network, error, "Unable to refresh markets."));
     } finally {
       setLoading(false);
     }
-  }, [configError, factoryAddress, network, requireReadClient]);
+  }, [cacheKey, configError, factoryAddress, network, read, ready]);
 
   /** Find the oracle a create tx registered: newest registry entries owned by `owner`. */
   const findRegisteredOracle = useCallback(async (owner: Address, marketId: string): Promise<Address | null> => {
@@ -314,6 +383,7 @@ export function useGenLayer() {
 
   const createOracle = useCallback(async (config: OracleConfig): Promise<CreateOracleResult> => {
     if (configError) throw new Error(configError);
+    if (!factoryAddress) throw new Error(`Still connecting to the ${network.label} factory. Try again in a moment.`);
     const parsed = parseOracleConfig(config);
     if (!parsed.success) throw new Error(formatValidationError(parsed.error));
 
@@ -350,7 +420,7 @@ export function useGenLayer() {
     });
 
     return { oracleAddress, transactionHash: hash, kind, marketId };
-  }, [configError, factoryAddress, findRegisteredOracle, sendWrite, upsertOracle, walletAddress]);
+  }, [configError, factoryAddress, findRegisteredOracle, network.label, sendWrite, upsertOracle, walletAddress]);
 
   /**
    * Poll a freshly created oracle until `get_dict` answers (deploy after finality). Resolves
@@ -406,8 +476,11 @@ export function useGenLayer() {
   return {
     network,
     ready,
+    readReady,
     configError,
+    readConfigError,
     factoryAddress,
+    factoryChecking,
     invalidFactoryAddress,
     walletAddress,
     walletConnected,

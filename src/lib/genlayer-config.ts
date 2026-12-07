@@ -1,6 +1,7 @@
 import { localnet, studionet, testnetBradbury, testnetClarke } from "genlayer-js/chains";
 import type { Address, GenLayerChain, GenLayerTransaction } from "genlayer-js/types";
 import { isAddress } from "viem";
+import oracleMeta from "../../public/oracle-meta.json";
 
 // ---------------------------------------------------------------------------
 // Networks
@@ -36,6 +37,92 @@ const DEFAULT_READ_RPC: Partial<Record<NetworkId, string>> = {
   testnetBradbury: "https://rpc.bradbury.genlayer.com",
 };
 
+// ---------------------------------------------------------------------------
+// Published pointers (public/oracle-meta.json, bundled at build time)
+//
+// The same file agents fetch from the site. It is the fallback for every per-network
+// factory and SourceCheck address, and it names the default network, so a deployment with
+// no GenLayer env at all still works. Env vars win when they are set (and valid).
+// ---------------------------------------------------------------------------
+
+interface MetaNetwork {
+  rpcUrl?: string | null;
+  readRpcUrl?: string | null;
+  factoryAddress?: string | null;
+  sourceCheckAddress?: string | null;
+}
+
+interface OracleMeta {
+  defaultNetwork?: string;
+  networks?: Partial<Record<string, MetaNetwork>>;
+}
+
+/** Used when neither the env nor oracle-meta.json names a valid default network. */
+export const FALLBACK_DEFAULT_NETWORK: NetworkId = "testnetBradbury";
+
+/**
+ * The network the legacy single-network variables (`NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS`,
+ * `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`, `NEXT_PUBLIC_GENLAYER_RPC_URL`,
+ * `NEXT_PUBLIC_GENLAYER_READ_RPC_URL`) were written for when `NEXT_PUBLIC_GENLAYER_NETWORK`
+ * is unset: Studio, the default before 2.0.1.
+ */
+export const LEGACY_DEFAULT_NETWORK: NetworkId = "studionet";
+
+function metaAddress(value: string | null | undefined): Address | undefined {
+  const trimmed = value?.trim();
+  return trimmed && isAddress(trimmed) ? (trimmed as Address) : undefined;
+}
+
+export function getMetaNetwork(id: NetworkId, meta: OracleMeta = oracleMeta as OracleMeta): MetaNetwork {
+  return meta.networks?.[id] ?? {};
+}
+
+export function getMetaDefaultNetworkId(meta: OracleMeta = oracleMeta as OracleMeta): NetworkId {
+  return isNetworkId(meta.defaultNetwork) ? meta.defaultNetwork : FALLBACK_DEFAULT_NETWORK;
+}
+
+function hostOf(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/** RPC hosts that are known to serve a given network (chain definitions + oracle-meta.json). */
+function knownRpcHosts(id: NetworkId): Set<string> {
+  const chain = CHAINS[id];
+  const meta = getMetaNetwork(id);
+  return new Set(
+    [...chain.rpcUrls.default.http, DEFAULT_READ_RPC[id], meta.rpcUrl, meta.readRpcUrl]
+      .map(hostOf)
+      .filter((host): host is string => Boolean(host)),
+  );
+}
+
+/**
+ * Whether an RPC URL can serve `id`: unknown hosts (a custom node) are accepted; a host that
+ * is known to serve only other networks (Studio's URL for Bradbury, say) is not.
+ */
+export function rpcUrlPlausiblyServes(id: NetworkId, url: string): boolean {
+  const host = hostOf(url);
+  if (!host) return false;
+  if (knownRpcHosts(id).has(host)) return true;
+  return !NETWORK_IDS.some((other) => other !== id && knownRpcHosts(other).has(host));
+}
+
+const warned = new Set<string>();
+
+/** Config warnings, once per message (the config is rebuilt on every render). */
+function warn(message: string) {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(`[intelligent-oracle] ${message}`);
+}
+
+export type FactorySource = "env" | "legacy" | "meta";
+
 export interface NetworkConfig {
   id: NetworkId;
   label: string;
@@ -48,8 +135,17 @@ export interface NetworkConfig {
   readRpcUrl?: string;
   /** Route browser reads through the same-origin proxy (node RPCs send no CORS headers). */
   proxyReads: boolean;
+  /**
+   * The factory to use. When `factorySource` is "legacy" it still has to pass the v2 check
+   * (see src/lib/factory-check.ts) before the app uses it; `metaFactoryAddress` replaces it
+   * when it fails.
+   */
   factoryAddress?: Address;
-  /** Set when the configured factory value is present but not an address. */
+  /** Where `factoryAddress` came from: a per-network env var, the legacy alias, or oracle-meta.json. */
+  factorySource?: FactorySource;
+  /** The factory published in oracle-meta.json for this network. */
+  metaFactoryAddress?: Address;
+  /** Set when a configured factory value is present but not an address and nothing else is usable. */
   invalidFactoryAddress: boolean;
   sourceCheckAddress?: Address;
   explorerUrl?: string;
@@ -113,44 +209,87 @@ export function isNetworkId(value: unknown): value is NetworkId {
   return typeof value === "string" && (NETWORK_IDS as readonly string[]).includes(value);
 }
 
-export function getDefaultNetworkId(env: PublicGenLayerEnv = processEnv()): NetworkId {
+/** `NEXT_PUBLIC_GENLAYER_NETWORK` when it names a network, else undefined. */
+export function getConfiguredNetworkId(env: PublicGenLayerEnv = processEnv()): NetworkId | undefined {
   const configured = trim(env.NEXT_PUBLIC_GENLAYER_NETWORK);
-  return isNetworkId(configured) ? configured : "studionet";
+  return isNetworkId(configured) ? configured : undefined;
 }
 
-function factoryValue(id: NetworkId, env: PublicGenLayerEnv, isDefault: boolean): string | undefined {
-  const perNetwork = {
+/** `NEXT_PUBLIC_GENLAYER_NETWORK`, else oracle-meta.json's `defaultNetwork` (Bradbury). */
+export function getDefaultNetworkId(env: PublicGenLayerEnv = processEnv()): NetworkId {
+  return getConfiguredNetworkId(env) ?? getMetaDefaultNetworkId();
+}
+
+/**
+ * The network the legacy un-prefixed variables apply to: the explicitly configured network,
+ * or Studio when `NEXT_PUBLIC_GENLAYER_NETWORK` is unset (they predate the network switch,
+ * when Studio was the only default). They never follow the meta default to another chain.
+ */
+export function getLegacyTargetNetworkId(env: PublicGenLayerEnv = processEnv()): NetworkId {
+  return getConfiguredNetworkId(env) ?? LEGACY_DEFAULT_NETWORK;
+}
+
+function perNetworkFactoryValue(id: NetworkId, env: PublicGenLayerEnv): string | undefined {
+  return trim({
     studionet: env.NEXT_PUBLIC_STUDIONET_FACTORY_ADDRESS,
     localnet: env.NEXT_PUBLIC_LOCALNET_FACTORY_ADDRESS,
     testnetBradbury: env.NEXT_PUBLIC_BRADBURY_FACTORY_ADDRESS,
     testnetClarke: env.NEXT_PUBLIC_CLARKE_FACTORY_ADDRESS,
-  }[id];
-  // The un-prefixed factory variables apply to the default network only (single-network
-  // deployments keep working unchanged).
-  const fallback = isDefault
-    ? trim(env.NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS) || trim(env.NEXT_PUBLIC_IC_REGISTRY_ADDRESS)
-    : undefined;
-  return trim(perNetwork) || fallback;
+  }[id]);
 }
 
-function sourceCheckValue(id: NetworkId, env: PublicGenLayerEnv): string | undefined {
-  return trim({
+function resolveFactory(id: NetworkId, env: PublicGenLayerEnv): Pick<NetworkConfig, "factoryAddress" | "factorySource" | "metaFactoryAddress" | "invalidFactoryAddress"> {
+  const metaFactoryAddress = metaAddress(getMetaNetwork(id).factoryAddress);
+  const perNetwork = perNetworkFactoryValue(id, env);
+  if (perNetwork) {
+    // An explicit per-network value is the operator's choice: an invalid one is an error.
+    if (isAddress(perNetwork)) return { factoryAddress: perNetwork as Address, factorySource: "env", metaFactoryAddress, invalidFactoryAddress: false };
+    return { metaFactoryAddress, invalidFactoryAddress: true };
+  }
+  const legacy = id === getLegacyTargetNetworkId(env)
+    ? trim(env.NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS) || trim(env.NEXT_PUBLIC_IC_REGISTRY_ADDRESS)
+    : undefined;
+  if (legacy && isAddress(legacy)) {
+    return { factoryAddress: legacy as Address, factorySource: "legacy", metaFactoryAddress, invalidFactoryAddress: false };
+  }
+  if (legacy) warn(`Ignoring NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS for ${id}: "${legacy}" is not an address.`);
+  if (metaFactoryAddress) return { factoryAddress: metaFactoryAddress, factorySource: "meta", metaFactoryAddress, invalidFactoryAddress: false };
+  return { invalidFactoryAddress: Boolean(legacy) };
+}
+
+function sourceCheckAddressFor(id: NetworkId, env: PublicGenLayerEnv): Address | undefined {
+  const value = trim({
     studionet: env.NEXT_PUBLIC_STUDIONET_SOURCE_CHECK_ADDRESS,
     localnet: env.NEXT_PUBLIC_LOCALNET_SOURCE_CHECK_ADDRESS,
     testnetBradbury: env.NEXT_PUBLIC_BRADBURY_SOURCE_CHECK_ADDRESS,
     testnetClarke: env.NEXT_PUBLIC_CLARKE_SOURCE_CHECK_ADDRESS,
   }[id]);
+  if (value && isAddress(value)) return value as Address;
+  return metaAddress(getMetaNetwork(id).sourceCheckAddress);
+}
+
+/**
+ * The legacy write-RPC override for `id`, when it applies: only on the legacy target network
+ * (see getLegacyTargetNetworkId) and only when the URL is not a known RPC of another network.
+ */
+function legacyRpcOverride(id: NetworkId, env: PublicGenLayerEnv, key: "NEXT_PUBLIC_GENLAYER_RPC_URL" | "NEXT_PUBLIC_GENLAYER_READ_RPC_URL"): string | undefined {
+  const url = trim(env[key]);
+  if (!url || id !== getLegacyTargetNetworkId(env)) return undefined;
+  if (!rpcUrlPlausiblyServes(id, url)) {
+    warn(`Ignoring ${key} for ${id}: ${url} serves another network.`);
+    return undefined;
+  }
+  return url;
 }
 
 export function getNetworkConfig(id: NetworkId, env: PublicGenLayerEnv = processEnv()): NetworkConfig {
   const chain = CHAINS[id];
-  const isDefault = id === getDefaultNetworkId(env);
   const chainRpc = chain.rpcUrls.default.http[0];
 
   let writeRpcUrl = chainRpc;
   if (id === "localnet") writeRpcUrl = trim(env.NEXT_PUBLIC_LOCALNET_RPC_URL) ?? chainRpc;
-  // Legacy single-network override: applies to the default network's chain RPC.
-  if (isDefault && trim(env.NEXT_PUBLIC_GENLAYER_RPC_URL)) writeRpcUrl = trim(env.NEXT_PUBLIC_GENLAYER_RPC_URL)!;
+  // Legacy single-network override (see legacyRpcOverride for when it applies).
+  writeRpcUrl = legacyRpcOverride(id, env, "NEXT_PUBLIC_GENLAYER_RPC_URL") ?? writeRpcUrl;
 
   let readRpcUrl: string | undefined;
   if (chain.isStudio) readRpcUrl = writeRpcUrl;
@@ -158,11 +297,8 @@ export function getNetworkConfig(id: NetworkId, env: PublicGenLayerEnv = process
     const perNetwork = id === "testnetBradbury"
       ? trim(env.NEXT_PUBLIC_BRADBURY_READ_RPC_URL)
       : trim(env.NEXT_PUBLIC_CLARKE_READ_RPC_URL);
-    readRpcUrl = perNetwork ?? (isDefault ? trim(env.NEXT_PUBLIC_GENLAYER_READ_RPC_URL) : undefined) ?? DEFAULT_READ_RPC[id];
+    readRpcUrl = perNetwork ?? legacyRpcOverride(id, env, "NEXT_PUBLIC_GENLAYER_READ_RPC_URL") ?? DEFAULT_READ_RPC[id] ?? getMetaNetwork(id).readRpcUrl ?? undefined;
   }
-
-  const rawFactory = factoryValue(id, env, isDefault);
-  const rawSourceCheck = sourceCheckValue(id, env);
 
   return {
     id,
@@ -173,9 +309,8 @@ export function getNetworkConfig(id: NetworkId, env: PublicGenLayerEnv = process
     writeRpcUrl,
     readRpcUrl,
     proxyReads: !chain.isStudio,
-    factoryAddress: rawFactory && isAddress(rawFactory) ? (rawFactory as Address) : undefined,
-    invalidFactoryAddress: Boolean(rawFactory && !isAddress(rawFactory)),
-    sourceCheckAddress: rawSourceCheck && isAddress(rawSourceCheck) ? (rawSourceCheck as Address) : undefined,
+    ...resolveFactory(id, env),
+    sourceCheckAddress: sourceCheckAddressFor(id, env),
     explorerUrl: chain.blockExplorers?.default.url,
   };
 }

@@ -51,7 +51,7 @@ function matchesOracle(oracle: Oracle, query: string) {
 }
 
 export function ExplorerPage() {
-  const { network, ready, configError, oracles, loading, lastError, refreshOracles } = useGenLayer();
+  const { network, ready, configError, factoryChecking, oracles, loading, lastError, refreshOracles } = useGenLayer();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("newest");
@@ -112,7 +112,7 @@ export function ExplorerPage() {
                   <span>/</span>
                   <span>{network.label}</span>
                   <span>/</span>
-                  <span>{ready ? "Connected" : "Configuration required"}</span>
+                  <span>{ready ? "Connected" : configError ? "Configuration required" : "Connecting"}</span>
                 </div>
               </div>
               <h1 className="mt-5 text-[clamp(2.25rem,6vw,5.25rem)] font-light leading-none tracking-normal text-black">
@@ -191,7 +191,7 @@ export function ExplorerPage() {
               </span>
               <h2 className="mt-4 text-sm font-medium text-black">No oracles found</h2>
               <p className="mt-1 max-w-md text-sm text-black/55">
-                {ready ? "Create one from the assistant." : configError}
+                {ready ? "Create one from the assistant." : configError || (factoryChecking ? "Checking the factory…" : "Connecting…")}
               </p>
             </div>
           ) : null}

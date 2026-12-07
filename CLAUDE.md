@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with th
 
 ## Project Overview
 
-GenLayer Intelligent Oracle system — a single Next.js application for creating, deploying, and monitoring prediction-market oracles powered by GenLayer intelligent contracts. The app targets hosted GenLayer Studio (`studionet` — `https://studio.genlayer.com/api`) by default; a header switch selects Bradbury / Clarke / localnet when a factory is configured for them.
+GenLayer Intelligent Oracle system — a single Next.js application for creating, deploying, and monitoring prediction-market oracles powered by GenLayer intelligent contracts. The app targets Testnet Bradbury by default (`defaultNetwork` in `public/oracle-meta.json`); a header switch selects Studio / Clarke / localnet.
 
 ## Module Structure
 
@@ -55,8 +55,9 @@ Project-specific skills live in `.claude/skills/`. The GenLayer development skil
 
 - Server-only: `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `OPENROUTER_BASE_URL`. Used by `src/app/api/chat/route.ts` only.
 - Server-only, optional: `EVIDENCE_PROXY_URL_TEMPLATE` (default evidence proxy for posts on X).
-- Browser: `NEXT_PUBLIC_GENLAYER_NETWORK`, `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (default network), per-network `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` / `_SOURCE_CHECK_ADDRESS`, RPC overrides, `NEXT_PUBLIC_PRIVY_APP_ID`, optional `NEXT_PUBLIC_PRIVY_CLIENT_ID`. `NEXT_PUBLIC_IC_REGISTRY_ADDRESS` is a legacy alias. See `.env.example`.
-- Reads (`gen_call`) need the node RPC; testnet reads go through `/api/genlayer-rpc/[network]` (no CORS upstream). Writes go through the wallet with fees from `estimateTransactionFeesForWrite`. Wallet signing replaces any server-side bridge key — there is no bridge route or `BRIDGE_PRIVATE_KEY`. Without a Privy app id the app runs read-only.
+- Browser: `NEXT_PUBLIC_PRIVY_APP_ID`, optional `NEXT_PUBLIC_PRIVY_CLIENT_ID`. All GenLayer variables are optional: `public/oracle-meta.json` is bundled at build time and supplies the default network (`testnetBradbury`) and each network's factory and SourceCheck. Env overrides: `NEXT_PUBLIC_GENLAYER_NETWORK`, per-network `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` / `_SOURCE_CHECK_ADDRESS`, per-network read RPCs. See `.env.example`.
+- Legacy single-network variables (`NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS`, alias `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`, `NEXT_PUBLIC_GENLAYER_RPC_URL`, `NEXT_PUBLIC_GENLAYER_READ_RPC_URL`) apply to `NEXT_PUBLIC_GENLAYER_NETWORK`, or to `studionet` when it is unset — never to the bundled default. The factory alias is used only if it answers `get_oracle_count` (`src/lib/factory-check.ts`); a v1 factory falls back to `oracle-meta.json`. An RPC override whose host is a known RPC of another network is ignored.
+- Reads (`gen_call`) need the node RPC; testnet reads go through `/api/genlayer-rpc/[network]` (no CORS upstream). Studio is read directly from the browser (rate limit ~30 requests/min per client): keep reads bounded (`src/lib/rpc-throttle.ts`) rather than proxying them, since a server proxy would share one IP's budget across all users. Writes go through the wallet with fees from `estimateTransactionFeesForWrite`. Wallet signing replaces any server-side bridge key — there is no bridge route or `BRIDGE_PRIVATE_KEY`. Without a Privy app id the app runs read-only.
 
 ## Tech Stack
 

@@ -74,10 +74,12 @@ None for GenLayer app writes. Users sign create and resolution transactions from
 
 Browser env vars:
 
-- `NEXT_PUBLIC_GENLAYER_NETWORK` (`studionet` default, `testnetBradbury`, `testnetClarke`, `localnet`)
-- `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (default network; `NEXT_PUBLIC_IC_REGISTRY_ADDRESS` is a legacy alias)
+All GenLayer variables are optional: `public/oracle-meta.json` is bundled at build time and supplies the default network and the published factory / SourceCheck per network.
+
+- `NEXT_PUBLIC_GENLAYER_NETWORK` (`studionet`, `testnetBradbury`, `testnetClarke`, `localnet`; default from `oracle-meta.json`: `testnetBradbury`)
 - `NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS` and `..._SOURCE_CHECK_ADDRESS` (optional, per network)
-- `NEXT_PUBLIC_GENLAYER_RPC_URL`, `NEXT_PUBLIC_GENLAYER_READ_RPC_URL`, `NEXT_PUBLIC_{BRADBURY,CLARKE}_READ_RPC_URL`, `NEXT_PUBLIC_LOCALNET_RPC_URL` (optional overrides)
+- `NEXT_PUBLIC_{BRADBURY,CLARKE}_READ_RPC_URL`, `NEXT_PUBLIC_LOCALNET_RPC_URL` (optional overrides)
+- Legacy: `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` (alias `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`), `NEXT_PUBLIC_GENLAYER_RPC_URL`, `NEXT_PUBLIC_GENLAYER_READ_RPC_URL`. They apply to `NEXT_PUBLIC_GENLAYER_NETWORK`, or `studionet` when unset; the factory is used only if it is a v2 factory, and an RPC URL known to serve another network is ignored
 - `NEXT_PUBLIC_PRIVY_APP_ID`, `NEXT_PUBLIC_PRIVY_CLIENT_ID` (optional)
 
 Server-only `EVIDENCE_PROXY_URL_TEMPLATE` (optional) is the default evidence proxy the assistant suggests for posts on X. Network config lives in `src/lib/genlayer-config.ts`. Reads go to the node RPC (testnets: through `/api/genlayer-rpc/[network]`, a read-only method allowlist); writes go through the wallet with estimated fees.
