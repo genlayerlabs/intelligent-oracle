@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useAccount, useChainId, useSwitchChain } from "wagmi";
 import { Button } from "@/components/ui/button";
-import { genLayerChain } from "@/lib/genlayer-config";
+import { isNetworkId } from "@/lib/genlayer-config";
+import { useNetwork } from "@/lib/network-context";
 import { useOpenWalletConnection } from "@/lib/use-privy-wallet";
 import { cn } from "@/lib/utils";
 import { shortenAddress } from "@/lib/address";
@@ -58,10 +59,37 @@ export function AppHeader({ active, oracleAddress }: AppHeaderProps) {
           </Link>
         </nav>
         <div className="flex items-center gap-1.5 justify-self-end sm:gap-2">
+          <NetworkSwitch />
           <WalletButton />
         </div>
       </div>
     </header>
+  );
+}
+
+function NetworkSwitch() {
+  const { network, networks, setNetworkId } = useNetwork();
+  if (networks.length < 2) return null;
+  return (
+    <label className="flex items-center" title="GenLayer network">
+      <span className="sr-only">Network</span>
+      <select
+        aria-label="Network"
+        value={network.id}
+        onChange={(event) => {
+          const next = event.currentTarget.value;
+          if (isNetworkId(next)) setNetworkId(next);
+        }}
+        className="h-8 max-w-[7.5rem] rounded-md border border-black/15 bg-white/70 px-2 text-sm font-medium text-[#2e2e2e] outline-none focus:ring-2 focus:ring-[color:var(--brand-lavender)]/30"
+      >
+        {networks.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.label}
+            {item.factoryAddress ? "" : " (no factory)"}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -71,7 +99,8 @@ function WalletButton() {
   const chainId = useChainId();
   const { switchChain } = useSwitchChain();
   const openWalletConnection = useOpenWalletConnection();
-  const wrongNetwork = Boolean(isConnected && address && chainId !== genLayerChain.id);
+  const { network } = useNetwork();
+  const wrongNetwork = Boolean(isConnected && address && chainId !== network.chainId);
 
   useEffect(() => {
     setMounted(true);
@@ -95,7 +124,7 @@ function WalletButton() {
 
   if (wrongNetwork) {
     return (
-      <Button type="button" variant="outline" size="sm" onClick={() => switchChain({ chainId: genLayerChain.id })} className="border-black/15 bg-transparent px-2 text-[#2e2e2e] hover:bg-black hover:text-white sm:px-3">
+      <Button type="button" variant="outline" size="sm" onClick={() => switchChain({ chainId: network.chainId })} className="border-black/15 bg-transparent px-2 text-[#2e2e2e] hover:bg-black hover:text-white sm:px-3">
         Switch
       </Button>
     );

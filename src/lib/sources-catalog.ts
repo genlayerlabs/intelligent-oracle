@@ -86,3 +86,24 @@ export function formatCatalogForPrompt(resolved: ResolvedCatalog): string {
     blocked.join(", "),
   ].join("\n");
 }
+
+/**
+ * A lint catalogue lookup (see src/lib/lint): exact host first, then the closest parent
+ * domain listed in the catalogue. Path-scoped entries (`host/path`) only match their host.
+ */
+export function catalogLookup(catalog: SourcesCatalog) {
+  const byHost = new Map<string, CatalogSource>();
+  for (const entry of catalog.sources) {
+    const host = entry.source.split("/")[0].toLowerCase().replace(/^www\./, "");
+    if (!byHost.has(host) || !entry.source.includes("/")) byHost.set(host, entry);
+  }
+  return (host: string) => {
+    let candidate = host.toLowerCase().replace(/^www\./, "");
+    while (candidate.includes(".")) {
+      const entry = byHost.get(candidate);
+      if (entry) return { status: entry.status, alternative: entry.alternative };
+      candidate = candidate.slice(candidate.indexOf(".") + 1);
+    }
+    return undefined;
+  };
+}

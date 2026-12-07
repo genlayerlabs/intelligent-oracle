@@ -6,6 +6,7 @@ import {
   oracleConfigCandidateSchema,
 } from "@/lib/oracle-config";
 import {
+  catalogLookup,
   fetchSourcesCatalog,
   formatCatalogForPrompt,
 } from "@/lib/sources-catalog";
@@ -64,12 +65,16 @@ export async function POST(request: Request) {
 
   const resolvedCatalog = await fetchSourcesCatalog();
   const sourcesCatalogBlock = formatCatalogForPrompt(resolvedCatalog);
+  // The same catalogue feeds the deterministic draft check, so the agent sees blocked or
+  // rerouted hosts as warnings on its own draft (A6/A16).
+  const catalog = catalogLookup(resolvedCatalog.catalog);
+  const evidenceProxyUrl = process.env.EVIDENCE_PROXY_URL_TEMPLATE;
 
   const result = streamText({
     model: openrouter.chat(model),
-    system: buildInitialPrompt({ sourcesCatalogBlock }),
+    system: buildInitialPrompt({ sourcesCatalogBlock, evidenceProxyUrl }),
     messages: await convertToModelMessages(body.messages),
-    maxOutputTokens: 1800,
+    maxOutputTokens: 2400,
     providerOptions: {
       openrouter: {
         reasoning: {
@@ -81,9 +86,10 @@ export async function POST(request: Request) {
     toolChoice: { type: "tool", toolName: "proposeOracleConfig" },
     tools: {
       proposeOracleConfig: tool({
-        description: "Validate and present the complete oracle configuration.",
+        description:
+          "Validate and present the complete market spec. Returns blocking issues (fix them) and lint warnings from the deterministic draft check.",
         inputSchema: oracleConfigCandidateSchema,
-        execute: async (candidate) => evaluateOracleConfig(candidate),
+        execute: async (candidate) => evaluateOracleConfig(candidate, { catalog }),
       }),
     },
   });

@@ -143,3 +143,23 @@ describe("sanitizeCatalog", () => {
     expect(sanitizeCatalog(weird).sources).toHaveLength(0);
   });
 });
+
+describe("catalogLookup", () => {
+  it("matches exact hosts, then parent domains", async () => {
+    const { catalogLookup } = await import("./sources-catalog");
+    const lookup = catalogLookup({
+      generatedAt: "x",
+      count: 3,
+      sources: [
+        { source: "example.com", status: "direct" },
+        { source: "blocked.example.org", status: "blocked" },
+        { source: "alt.example.net", status: "alt", alternative: "api.alt.example.net" },
+      ],
+    });
+    expect(lookup("www.example.com")?.status).toBe("direct");
+    expect(lookup("news.example.com")?.status).toBe("direct");
+    expect(lookup("blocked.example.org")?.status).toBe("blocked");
+    expect(lookup("alt.example.net")).toEqual({ status: "alt", alternative: "api.alt.example.net" });
+    expect(lookup("unknown.test")).toBeUndefined();
+  });
+});

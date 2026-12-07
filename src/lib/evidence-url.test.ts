@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeEvidenceUrl,
   normalizeEvidenceUrlForDomains,
+  normalizePostUrlForHandle,
   normalizeSourceDomain,
 } from "@/lib/evidence-url";
 
@@ -41,5 +42,18 @@ describe("normalizeEvidenceUrlForDomains", () => {
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error).toContain("apps.apple.com");
+  });
+});
+
+describe("v2 evidence rules", () => {
+  it("accepts subdomains of an allowed domain", () => {
+    expect(normalizeEvidenceUrlForDomains("https://results.league.example.com/final", ["league.example.com"]).success).toBe(true);
+    expect(normalizeEvidenceUrlForDomains("https://evilleague.example.com/final", ["league.example.com"]).success).toBe(false);
+  });
+
+  it("checks post permalinks and the handle", () => {
+    expect(normalizePostUrlForHandle("https://x.com/Example/status/123", "@example").success).toBe(true);
+    expect(normalizePostUrlForHandle("https://twitter.com/other/status/123", "example").success).toBe(false);
+    expect(normalizePostUrlForHandle("https://x.com/example", "example").success).toBe(false);
   });
 });

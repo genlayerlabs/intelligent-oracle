@@ -56,17 +56,10 @@ cd scripts && npm run deploy
 
 The deploy script reads:
 
-- `scripts/.env` `PRIVATE_KEY`
-- `scripts/.env` `RPC_URL`
-- `intelligent-contracts/IntelligentOracleFactory.py`
-- `intelligent-contracts/IntelligentOracle.py`
+- `scripts/.env` `NETWORK`, `PRIVATE_KEY`, optional `RPC_URL` and `GENLAYER_RPC`
+- `intelligent-contracts/dist/IntelligentOracleFactory.py` and each kind in `dist/`
 
-After deployment, copy the registry address into root app envs:
-
-```text
-IC_REGISTRY_ADDRESS=0x...
-NEXT_PUBLIC_IC_REGISTRY_ADDRESS=0x...
-```
+The script writes the network's `NEXT_PUBLIC_<NETWORK>_FACTORY_ADDRESS` (e.g. `NEXT_PUBLIC_BRADBURY_FACTORY_ADDRESS`) to the root `.env.local`.
 
 ## Direct CLI Deployment
 

@@ -1,20 +1,13 @@
 "use client";
 
-import { Clock, Copy, ExternalLink, RefreshCw, Rocket } from "lucide-react";
+import { Ban, Clock, ExternalLink, Hourglass, RefreshCw, Rocket, Undo2 } from "lucide-react";
 import type { Address } from "genlayer-js/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ai-elements/code-block";
 import { AddressText } from "@/components/address";
 import { AppHeader } from "@/components/app-header";
 import { BrandMark } from "@/components/brand/brand-mark";
 import { WaveDecoration } from "@/components/brand/wave-decoration";
-import { ResolutionSummaryPanel } from "@/components/oracle/resolution-summary";
+import { AttemptLog, formatDateTime, ResolutionSummaryPanel } from "@/components/oracle/resolution-summary";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,19 +20,18 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { normalizeEvidenceUrlForDomains, normalizeSourceDomain } from "@/lib/evidence-url";
-import type { Oracle, Transaction } from "@/lib/types";
+import { normalizeEvidenceUrlForDomains, normalizePostUrlForHandle, normalizeSourceDomain } from "@/lib/evidence-url";
 import {
-  decodeBase64,
-  decodeCalldata,
-  formatKey,
-  getNodeConfigParticipants,
-  normalizeLeaderReceipt,
-  parseEqOutput,
-  sanitizeTransactionForDisplay,
-} from "@/lib/transactions";
+  newAttemptKey,
+  outcomeCodeLabel,
+  refundWindow,
+  resolvePermission,
+  statusInfo,
+  timeRule,
+  voidState,
+  type Oracle,
+} from "@/lib/oracle-state";
 import { buildResolutionSummary } from "@/lib/resolution-timeline";
-import { getResolutionUnlockDate, isResolutionLocked } from "@/lib/resolution-date";
 import { useGenLayer } from "@/lib/use-genlayer";
 import { useOpenWalletConnection } from "@/lib/use-privy-wallet";
 
@@ -47,226 +39,194 @@ interface OracleDetailsPageProps {
   address: string;
 }
 
-type TransactionTab = "overview" | "consensus" | "validators" | "raw";
+type DialogKind = "resolve" | "announce_void" | "set_anchor" | null;
 
-function formatDate(dateString?: string | Date) {
-  if (!dateString) return "Not specified";
-  const date = dateString instanceof Date ? dateString : new Date(dateString);
-  if (Number.isNaN(date.getTime())) return String(dateString);
-  return date.toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+const POLICY_LABELS: Record<string, string> = {
+  owner: "Owner only",
+  allowlist: "Owner and listed resolvers",
+  anyone: "Anyone",
+  anyone_after_grace: "Owner and resolvers, then anyone after a grace period",
+};
 
-function formatDateOnly(dateString?: string | null) {
-  if (!dateString) return "the scheduled date";
-  const date = new Date(`${dateString}T00:00:00.000Z`);
-  if (Number.isNaN(date.getTime())) return dateString;
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-}
-
-function analysisText(analysis: Oracle["analysis"]) {
-  if (!analysis) return "No analysis available";
-  if (typeof analysis === "string") return analysis;
-  const justification = analysis.justification || analysis.reasoning || analysis.raw;
-  return typeof justification === "string" ? justification : "No analysis available";
-}
-
-function transactionId(transaction: Transaction) {
-  return transaction.hash || transaction.txId || "Unknown transaction";
-}
-
-function transactionType(transaction: Transaction) {
-  return transaction.data?.contract_address || transaction.txDataDecoded?.contractAddress ? "Creation" : "Resolution";
-}
-
-function oracleEventDateTexts(oracle?: Oracle) {
-  if (!oracle) return [];
-  return [
-    oracle.title,
-    oracle.description,
-    ...(oracle.rules ?? []),
-  ];
+function formatSeconds(seconds: number) {
+  if (!seconds) return "Off";
+  const days = seconds / 86400;
+  if (Number.isInteger(days)) return `${days} day${days === 1 ? "" : "s"}`;
+  const hours = seconds / 3600;
+  if (Number.isInteger(hours)) return `${hours} hour${hours === 1 ? "" : "s"}`;
+  return `${seconds} s`;
 }
 
 function evidencePlaceholder(oracle?: Oracle) {
-  const domain = (oracle?.data_source_domains ?? [])
-    .map(normalizeSourceDomain)
-    .find(Boolean);
+  if (oracle?.kind === "tweet_proxy") return `https://x.com/${oracle.target_handle || "handle"}/status/...`;
+  const domain = (oracle?.data_source_domains ?? []).map(normalizeSourceDomain).find(Boolean);
   return domain ? `https://${domain}/...` : "https://example.com/result";
+}
+
+function sameAddress(a?: string, b?: string) {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 }
 
 export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
   const {
+    network,
     ready,
+    configError,
     oracles,
     loading,
     lastError,
+    walletAddress,
     walletConnected,
     fetchOracle,
-    fetchTransactions,
+    fetchAttempts,
     resolveOracle,
+    callOracle,
   } = useGenLayer();
-  const openWalletConnection = useOpenWalletConnection("Connect your wallet to initiate oracle resolution.");
+  const openWalletConnection = useOpenWalletConnection("Connect your wallet to sign this transaction.");
   const [oracle, setOracle] = useState<Oracle | undefined>();
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  // Each refresh allocates a new transactions array, so a naive [oracle, transactions]
-  // dependency rebuilds the summary every 5s even when nothing actually changed.
-  // Hash-join the transaction identities so reference churn doesn't cascade.
-  const transactionsSignature = transactions
-    .map((tx) => `${tx.hash ?? ""}:${tx.statusName ?? tx.status ?? ""}`)
-    .join("|");
-  const resolutionSummary = useMemo(
-    () => (oracle ? buildResolutionSummary(oracle, transactions) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [oracle, transactionsSignature],
-  );
-  const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
-  const [transactionTab, setTransactionTab] = useState<TransactionTab>("overview");
-  const [resolutionOpen, setResolutionOpen] = useState(false);
-  const [resolutionEvidence, setResolutionEvidence] = useState("");
-  const [resolutionError, setResolutionError] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [dialogInput, setDialogInput] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
   const [detailsError, setDetailsError] = useState("");
-  const [resolving, setResolving] = useState(false);
-  const [copyStatus, setCopyStatus] = useState("");
-  const resolutionUnlockDate = oracle
-    ? getResolutionUnlockDate({
-        earliestResolutionDate: oracle.earliest_resolution_date,
-        eventDateTexts: oracleEventDateTexts(oracle),
-      })
-    : undefined;
-  const resolutionLocked = oracle ? isResolutionLocked(oracle.earliest_resolution_date, new Date(), oracleEventDateTexts(oracle)) : false;
-  const resolutionLockedMessage = resolutionUnlockDate
-    ? `Resolution opens on ${formatDateOnly(resolutionUnlockDate)}. This oracle cannot be resolved before then.`
-    : "Resolution is not available yet.";
+  const [busy, setBusy] = useState<string | null>(null);
+  // One attempt key per resolve click, reused when the same evidence is retried after a
+  // [TRANSIENT] revert or a timeout (resending the same key and URL is a no-op on-chain).
+  const [pendingAttempt, setPendingAttempt] = useState<{ key: string; url: string } | null>(null);
+
+  const summary = useMemo(() => (oracle ? buildResolutionSummary(oracle, now) : null), [oracle, now]);
+  const status = oracle ? statusInfo(oracle) : undefined;
+  const rule = oracle ? timeRule(oracle, now) : { locked: false };
+  const permission = oracle ? resolvePermission(oracle, walletAddress, now) : { allowed: false };
+  const pendingVoid = oracle ? voidState(oracle, now) : { pending: false, executable: false };
+  const refund = oracle ? refundWindow(oracle, now) : { enabled: false, expirable: false };
+  const isOwner = sameAddress(walletAddress, oracle?.owner);
+  const isTweet = oracle?.kind === "tweet_proxy";
+  const anchorMissing = Boolean(isTweet && oracle?.anchor_required && !oracle?.anchor_url);
 
   useEffect(() => {
-    const cached = oracles.find((item) => item.address === address);
-    if (cached) setOracle(cached);
+    const cached = oracles.find((item) => item.address.toLowerCase() === address.toLowerCase());
+    if (cached) setOracle((current) => current ?? cached);
   }, [address, oracles]);
 
   const refreshOracle = useCallback(async () => {
     if (!ready) return;
     const oracleAddress = address as Address;
     try {
-      const [freshOracle, freshTransactions] = await Promise.all([
-        fetchOracle(oracleAddress),
-        fetchTransactions(oracleAddress),
-      ]);
-      setOracle(freshOracle);
-      setTransactions(freshTransactions);
+      const fresh = await fetchOracle(oracleAddress);
+      // get_dict carries the attempts too; read them through get_attempt when it did not.
+      if (fresh.attempt_count > fresh.attempts.length) {
+        fresh.attempts = await fetchAttempts(oracleAddress);
+      }
+      setOracle(fresh);
       setDetailsError("");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unable to refresh oracle details.";
-      setDetailsError(message);
+      setDetailsError(oracle?.deploying ? "" : message);
     }
-  }, [address, fetchOracle, fetchTransactions, ready]);
+    setNow(Date.now());
+  }, [address, fetchAttempts, fetchOracle, oracle?.deploying, ready]);
 
   useEffect(() => {
     if (!ready) return;
-
-    // Stop polling once the oracle reaches a terminal state — Resolved or Error
-    // are both final per IntelligentOracle.py. Without this guard every open
-    // resolved-oracle tab burns RPC + battery forever. Poll slowly because
-    // hosted Studio can reject reads when all execution slots are occupied.
-    const terminalStatus = oracle?.status === "Resolved" || oracle?.status === "Error";
-    if (terminalStatus) return;
-
+    // Stop polling once the oracle is final (Resolved or Void). Error is retryable in v2.
+    if (status?.final) return;
     let cancelled = false;
     const refresh = async () => {
-      if (cancelled) return;
-      await refreshOracle();
+      if (!cancelled) await refreshOracle();
     };
-
     void refresh().catch(() => undefined);
     const interval = window.setInterval(refresh, 15000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [oracle?.status, ready, refreshOracle]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.final, ready, address, network.id]);
 
-  async function copyTransaction(transaction: Transaction) {
-    await navigator.clipboard.writeText(JSON.stringify(transaction, null, 2));
-    setCopyStatus("Copied");
-    window.setTimeout(() => setCopyStatus(""), 1500);
+  function requireWallet() {
+    if (walletConnected) return true;
+    openWalletConnection();
+    setActionError("Connect your wallet to continue.");
+    return false;
+  }
+
+  async function run(label: string, action: () => Promise<unknown>, notice: string) {
+    setBusy(label);
+    setActionError("");
+    setActionNotice("");
+    try {
+      await action();
+      setActionNotice(notice);
+      setDialog(null);
+      setDialogInput("");
+      await refreshOracle();
+      return true;
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : `${label} failed.`);
+      return false;
+    } finally {
+      setBusy(null);
+    }
   }
 
   function openResolution() {
     if (!oracle) return;
-
-    if (resolutionLocked) {
-      setResolutionError(resolutionLockedMessage);
+    if (rule.locked) {
+      setActionError(`Resolution opens ${formatDateTime(summary?.opensAt)}.`);
       return;
     }
-
-    if (!walletConnected) {
-      openWalletConnection();
-      setResolutionError("Connect your wallet to initiate resolution.");
+    if (!requireWallet()) return;
+    if (!permission.allowed) {
+      setActionError(permission.reason ?? "This wallet may not resolve this oracle.");
       return;
     }
-
-    if (oracle.resolution_urls && oracle.resolution_urls.length > 0) {
+    if (!isTweet && oracle.resolution_urls.length > 0) {
       void submitResolution("");
       return;
     }
-    setResolutionEvidence("");
-    setResolutionError("");
-    setResolutionOpen(true);
+    setDialogInput("");
+    setActionError("");
+    setDialog("resolve");
   }
 
   async function submitResolution(evidence: string) {
-    if (!oracle) {
-      setResolutionError("Oracle details are still loading.");
-      return;
-    }
-
-    if (isResolutionLocked(oracle.earliest_resolution_date, new Date(), oracleEventDateTexts(oracle))) {
-      setResolutionOpen(false);
-      setResolutionError(resolutionLockedMessage);
-      return;
-    }
-
-    if (!walletConnected) {
-      openWalletConnection();
-      setResolutionError("Connect your wallet to submit resolution.");
-      return;
-    }
-
-    try {
-      let evidenceForTx = evidence;
-      if ((oracle.resolution_urls ?? []).length === 0) {
-        const normalizedEvidence = normalizeEvidenceUrlForDomains(evidence, oracle.data_source_domains ?? []);
-        if (!normalizedEvidence.success) {
-          setResolutionError(normalizedEvidence.error);
+    if (!oracle) return;
+    let evidenceForTx = evidence.trim();
+    const sentinel = oracle.no_event_sentinel;
+    if (isTweet) {
+      if (!(sentinel && evidenceForTx === sentinel)) {
+        const checked = normalizePostUrlForHandle(evidenceForTx, oracle.target_handle ?? "");
+        if (!checked.success) {
+          setActionError(checked.error);
           return;
         }
-        evidenceForTx = normalizedEvidence.url;
-        setResolutionEvidence(evidenceForTx);
+        evidenceForTx = checked.url;
       }
-
-      setResolving(true);
-      setResolutionError("");
-      await resolveOracle(address as Address, evidenceForTx);
-      await refreshOracle();
-      setResolutionOpen(false);
-      setResolutionEvidence("");
-    } catch (error) {
-      console.error("Error resolving oracle:", error);
-      setResolutionError(error instanceof Error ? error.message : "Resolution failed.");
-    } finally {
-      setResolving(false);
+    } else if (oracle.resolution_urls.length === 0) {
+      const checked = normalizeEvidenceUrlForDomains(evidenceForTx, oracle.data_source_domains);
+      if (!checked.success) {
+        setActionError(checked.error);
+        return;
+      }
+      evidenceForTx = checked.url;
+      setDialogInput(evidenceForTx);
     }
+    const key = pendingAttempt && pendingAttempt.url === evidenceForTx ? pendingAttempt.key : newAttemptKey();
+    setPendingAttempt({ key, url: evidenceForTx });
+    const ok = await run("Resolve", () => resolveOracle(address as Address, evidenceForTx, key), "Attempt recorded. See the attempt log below.");
+    if (ok) setPendingAttempt(null);
   }
+
+  const resolveDisabled = !oracle || Boolean(busy) || rule.locked || Boolean(status?.final) || status?.kind === "deploying";
+  const resolveTitle = rule.locked
+    ? `Resolution opens ${formatDateTime(summary?.opensAt)}`
+    : !permission.allowed && walletConnected
+      ? permission.reason
+      : anchorMissing
+        ? "The owner must set the anchor post first."
+        : undefined;
 
   return (
     <div className="brand-app-shell relative isolate min-h-screen overflow-hidden text-[#2e2e2e]">
@@ -279,10 +239,7 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
 
       <main className="relative z-10 mx-auto w-[90%] min-w-0 max-w-[1300px] pb-12 pt-28">
         <header className="brand-surface relative isolate overflow-hidden rounded-md p-6 md:p-8">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-1 bg-[image:var(--gradient-brand)]"
-          />
+          <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-1 bg-[image:var(--gradient-brand)]" />
           <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0">
               <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -290,9 +247,10 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
                   <BrandMark className="size-4" />
                 </span>
                 <span className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">
-                  Oracle details
+                  Oracle · {network.label}
+                  {oracle?.kind ? ` · ${oracle.kind}` : ""}
                 </span>
-                {oracle?.status ? <StatusBadge status={oracle.status} /> : null}
+                {oracle ? <StatusBadge status={oracle.status} deploying={oracle.deploying} /> : null}
               </div>
               <h1 className="break-words text-[clamp(2rem,5vw,4.5rem)] font-light leading-none tracking-normal text-black">
                 {oracle?.title || "Oracle details"}
@@ -306,29 +264,40 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
                 {loading ? <Spinner /> : <RefreshCw className="size-4" aria-hidden />}
                 Refresh
               </Button>
-              <Button type="button" onClick={openResolution} disabled={!oracle || resolving || resolutionLocked} title={resolutionLocked ? resolutionLockedMessage : undefined} className="bg-black text-white hover:bg-[color:var(--brand-lavender)]">
-                {resolutionLocked ? <Clock className="size-4" aria-hidden /> : resolving ? <Spinner /> : <Rocket className="size-4" aria-hidden />}
-                {resolutionLocked ? `Opens ${formatDateOnly(resolutionUnlockDate)}` : resolving ? "Resolving" : "Initiate resolution"}
+              {refund.expirable ? (
+                <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => requireWallet() && void run("Expire", () => callOracle(address as Address, "expire"), "The market expired: void, refund.")} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
+                  {busy === "Expire" ? <Spinner /> : <Undo2 className="size-4" aria-hidden />}
+                  Expire (refund)
+                </Button>
+              ) : null}
+              <Button type="button" onClick={openResolution} disabled={resolveDisabled} title={resolveTitle} className="bg-black text-white hover:bg-[color:var(--brand-lavender)]">
+                {rule.locked ? <Clock className="size-4" aria-hidden /> : busy === "Resolve" ? <Spinner /> : <Rocket className="size-4" aria-hidden />}
+                {rule.locked
+                  ? `Opens ${summary?.opensAt ? new Date(summary.opensAt).toLocaleDateString() : ""}`
+                  : busy === "Resolve"
+                    ? "Resolving"
+                    : status?.kind === "error"
+                      ? "Retry resolution"
+                      : "Resolve"}
               </Button>
             </div>
           </div>
+          {oracle && !status?.final && !permission.allowed && permission.reason && walletConnected ? (
+            <p className="mt-4 text-sm text-black/55">{permission.reason}</p>
+          ) : null}
+          {oracle && !status?.final && !walletConnected && oracle.resolve_policy !== "anyone" ? (
+            <p className="mt-4 text-sm text-black/55">Resolve policy: {POLICY_LABELS[oracle.resolve_policy ?? "owner"]}. Connect an allowed wallet to resolve.</p>
+          ) : null}
         </header>
 
-        {lastError ? (
-          <div className="mt-6 rounded-md border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
-            {lastError}
+        {[configError, lastError, detailsError, actionError].filter((value, index, all) => value && all.indexOf(value) === index).map((message) => (
+          <div key={message} className="mt-6 rounded-md border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
+            {message}
           </div>
-        ) : null}
-
-        {detailsError && detailsError !== lastError ? (
-          <div className="mt-6 rounded-md border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
-            {detailsError}
-          </div>
-        ) : null}
-
-        {resolutionError && !resolutionOpen ? (
-          <div className="mt-6 rounded-md border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
-            {resolutionError}
+        ))}
+        {actionNotice ? (
+          <div className="mt-6 rounded-md border border-[color:var(--brand-lavender)]/30 bg-[color:color-mix(in_oklab,var(--brand-lavender)_10%,white)] p-4 text-sm text-black/70">
+            {actionNotice}
           </div>
         ) : null}
 
@@ -341,133 +310,139 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
               </>
             ) : (
               <div className="max-w-md text-center">
-                <p className="font-medium text-black">Factory configuration required</p>
-                <p className="mt-1">
-                  Configure the factory address to load oracle details.
-                </p>
+                <p className="font-medium text-black">Network configuration required</p>
+                <p className="mt-1">{configError}</p>
               </div>
             )}
           </div>
         ) : (
           <>
-            {resolutionSummary ? (
+            {summary ? (
               <div className="mt-6">
-                <ResolutionSummaryPanel summary={resolutionSummary} />
+                <ResolutionSummaryPanel summary={summary} />
               </div>
             ) : null}
 
-          <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
-            <section className="brand-surface overflow-hidden rounded-md">
-              <div className="border-b border-black/10 bg-white/55 p-5">
-                <p className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">Market</p>
-                <h2 className="mt-1 text-2xl font-light text-black">Definition</h2>
-                <p className="mt-3 text-sm leading-6 text-black/60">{oracle.description || "No description"}</p>
-              </div>
-              <dl className="divide-y divide-black/10">
-                <DetailRow label="Outcome" value={oracle.outcome || "Not yet determined"} />
-                <DetailList label="Potential outcomes" values={oracle.potential_outcomes} />
-                <DetailList label="Rules" values={oracle.rules} />
-                <DetailList
-                  label="Data source domains"
-                  values={oracle.data_source_domains}
-                  emptyText="This oracle uses fixed resolution URLs."
-                />
-                <DetailList
-                  label="Resolution URLs"
-                  values={oracle.resolution_urls}
-                  emptyText="This oracle uses dynamic evidence URLs."
-                  linkValues
-                />
-                <DetailRow label="Resolution opens" value={formatDate(resolutionUnlockDate ?? oracle.earliest_resolution_date)} />
-                {resolutionUnlockDate && oracle.earliest_resolution_date && resolutionUnlockDate !== oracle.earliest_resolution_date ? (
-                  <DetailRow label="On-chain earliest resolution" value={formatDate(oracle.earliest_resolution_date)} />
-                ) : null}
-                <DetailRow label="Analysis" value={analysisText(oracle.analysis)} multiline />
-              </dl>
-            </section>
+            {isOwner && !status?.final ? (
+              <OwnerPanel
+                busy={busy}
+                oracle={oracle}
+                pendingVoid={pendingVoid}
+                anchorMissing={anchorMissing}
+                onAnnounce={() => { setDialogInput(""); setDialog("announce_void"); }}
+                onCancel={() => void run("Cancel void", () => callOracle(address as Address, "cancel_void"), "Void announcement withdrawn.")}
+                onExecute={() => void run("Execute void", () => callOracle(address as Address, "execute_void"), "The market is void: no winner, refund.")}
+                onSetAnchor={() => { setDialogInput(""); setDialog("set_anchor"); }}
+              />
+            ) : null}
 
-            <section className="brand-surface overflow-hidden rounded-md">
-              <div className="flex items-center justify-between gap-3 border-b border-black/10 bg-white/55 p-5">
-                <div>
-                  <p className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">Consensus</p>
-                  <h2 className="mt-1 text-2xl font-light text-black">Transactions</h2>
-                  <p className="mt-1 text-sm text-black/55">{transactions.length} records</p>
+            <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_460px]">
+              <section className="brand-surface overflow-hidden rounded-md">
+                <div className="border-b border-black/10 bg-white/55 p-5">
+                  <p className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">Market</p>
+                  <h2 className="mt-1 text-2xl font-light text-black">Definition</h2>
+                  <p className="mt-3 text-sm leading-6 text-black/60">{oracle.description || "No description"}</p>
                 </div>
-              </div>
-              <div className="max-h-[calc(100vh-16rem)] overflow-y-auto p-3">
-                {transactions.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-black/15 bg-white/45 p-5 text-sm text-black/55">
-                    No transactions found for this oracle.
+                <dl className="divide-y divide-black/10">
+                  <DetailRow label="Outcome" value={oracle.outcome || "Not yet determined"} />
+                  <DetailRow label="Outcome code" value={outcomeCodeLabel(oracle)} />
+                  <DetailList label="Potential outcomes" values={oracle.potential_outcomes} />
+                  <DetailList label="Rules" values={oracle.rules} />
+                  {isTweet ? (
+                    <>
+                      <DetailRow label="Account" value={oracle.target_handle ? `@${oracle.target_handle}` : undefined} />
+                      <DetailRow label="Evidence proxy" value={oracle.evidence_proxy_url} />
+                      <DetailRow label="Anchor post" value={oracle.anchor_url || (oracle.anchor_required ? "Not set yet (required before resolving)" : "Not required")} />
+                      {oracle.no_event_sentinel ? <DetailRow label="No-event sentinel" value={oracle.no_event_sentinel} /> : null}
+                    </>
+                  ) : (
+                    <>
+                      <DetailList label="Source domains" values={oracle.data_source_domains} emptyText="This oracle uses fixed resolution URLs." />
+                      <DetailList label="Resolution URLs" values={oracle.resolution_urls} emptyText="Evidence URLs are supplied per attempt." linkValues />
+                    </>
+                  )}
+                  <DetailRow
+                    label={oracle.resolution_mode === "event_before_deadline" ? "Deadline" : "Resolution opens"}
+                    value={formatDateTime(oracle.resolution_date)}
+                  />
+                  <DetailRow label="Resolution mode" value={oracle.resolution_mode === "event_before_deadline" ? "Event before deadline" : "Not before date"} />
+                  {oracle.no_event_outcome ? <DetailRow label="No-event outcome" value={oracle.no_event_outcome} /> : null}
+                  <DetailRow label="Who can resolve" value={POLICY_LABELS[oracle.resolve_policy ?? "owner"] ?? oracle.resolve_policy} />
+                  {oracle.resolvers.length > 0 ? <DetailList label="Resolvers" values={oracle.resolvers} /> : null}
+                  {oracle.resolve_policy === "anyone_after_grace" ? <DetailRow label="Grace period" value={formatSeconds(oracle.grace_seconds)} /> : null}
+                  <DetailRow label="Owner void" value={oracle.allow_admin_void ? `Allowed, announced ${formatSeconds(oracle.void_delay_seconds)} ahead` : "Not allowed"} />
+                  <DetailRow label="Refund window" value={oracle.refund_after_seconds ? `${formatSeconds(oracle.refund_after_seconds)} after the resolution date` : "Off"} />
+                  <DetailRow label="Owner" value={oracle.owner} mono />
+                  <DetailRow label="Market id" value={oracle.prediction_market_id} mono />
+                  <DetailRow label="Contract version" value={oracle.contract_version ?? "1.x"} />
+                  {oracle.admin_log.length > 0 ? (
+                    <DetailList label="Admin log" values={oracle.admin_log.map((entry) => `${entry.at} · ${entry.action}${entry.reason ? `: ${entry.reason}` : ""}`)} />
+                  ) : null}
+                </dl>
+              </section>
+
+              <section className="brand-surface overflow-hidden rounded-md">
+                <div className="border-b border-black/10 bg-white/55 p-5">
+                  <p className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">On-chain</p>
+                  <h2 className="mt-1 text-2xl font-light text-black">Attempt log</h2>
+                  <p className="mt-1 text-sm text-black/55">
+                    {oracle.attempt_count} {oracle.attempt_count === 1 ? "attempt" : "attempts"} recorded by the contract
                   </p>
-                ) : null}
-                <div className="space-y-2">
-                  {transactions.map((tx, index) => (
-                    <button
-                      type="button"
-                      key={transactionId(tx) + index}
-                      onClick={() => {
-                        setSelectedTransaction(tx);
-                        setTransactionTab("overview");
-                      }}
-                      className="block w-full rounded-md border border-black/10 bg-white/60 p-4 text-left transition hover:border-[color:var(--brand-lavender)]/45 hover:bg-[color:color-mix(in_oklab,var(--brand-lavender)_8%,white)]"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate font-mono text-sm font-medium text-[color:var(--brand-blue)]">{transactionId(tx)}</p>
-                          <p className="mt-1 text-xs text-black/55">{transactionType(tx)} transaction</p>
-                        </div>
-                        <StatusBadge status={String(tx.statusName || tx.status || "Unknown")} />
-                      </div>
-                      <div className="mt-3 grid gap-2 text-xs text-black/50 sm:grid-cols-2">
-                        <span>{formatDate(tx.created_at || tx.createdTimestamp)}</span>
-                        <span>{tx.consensus_data?.votes ? `${Object.keys(tx.consensus_data.votes).length} votes` : "Leader execution"}</span>
-                      </div>
-                    </button>
-                  ))}
                 </div>
-              </div>
-            </section>
-          </div>
+                <div className="max-h-[calc(100vh-16rem)] overflow-y-auto p-3">
+                  <AttemptLog attempts={summary?.attempts ?? []} />
+                </div>
+              </section>
+            </div>
           </>
         )}
       </main>
 
-      <TransactionDialog
-        transaction={selectedTransaction}
-        tab={transactionTab}
-        copyStatus={copyStatus}
-        onTabChange={setTransactionTab}
-        onCopy={copyTransaction}
-        onOpenChange={(open) => {
-          if (!open) setSelectedTransaction(null);
-        }}
-      />
-
-      <Dialog open={resolutionOpen} onOpenChange={setResolutionOpen}>
+      <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open) setDialog(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Provide a URL for resolution</DialogTitle>
+            <DialogTitle>
+              {dialog === "resolve" ? (isTweet ? "Post to resolve from" : "Evidence URL") : dialog === "announce_void" ? "Announce a void" : "Set the anchor post"}
+            </DialogTitle>
             <DialogDescription>
-              This oracle uses dynamic evidence, so resolution requires a source URL.
+              {dialog === "resolve"
+                ? isTweet
+                  ? `A permalink to a post by @${oracle?.target_handle ?? ""}.${oracle?.no_event_sentinel && rule.deadlinePassed ? ` After the deadline you can also submit "${oracle.no_event_sentinel}" for no qualifying post.` : ""}`
+                  : `One page on ${oracle?.data_source_domains.join(", ") || "an allowed domain"} (subdomains count) that shows the result.`
+                : dialog === "announce_void"
+                  ? `Participants see the announcement. You can execute the void after ${formatSeconds(oracle?.void_delay_seconds ?? 0)}; a resolution that lands first wins.`
+                  : "Posts at or before the anchor cannot resolve the market. You can set it once."}
             </DialogDescription>
           </DialogHeader>
           <Input
-            value={resolutionEvidence}
-            onChange={(event) => setResolutionEvidence(event.currentTarget.value)}
-            placeholder={evidencePlaceholder(oracle)}
+            value={dialogInput}
+            onChange={(event) => setDialogInput(event.currentTarget.value)}
+            placeholder={dialog === "announce_void" ? "Reason (1–500 characters)" : dialog === "set_anchor" ? `https://x.com/${oracle?.target_handle ?? "handle"}/status/...` : evidencePlaceholder(oracle)}
           />
-          {resolutionError ? (
-            <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
-              {resolutionError}
-            </div>
+          {dialog === "resolve" && isTweet && oracle?.no_event_sentinel && rule.deadlinePassed ? (
+            <Button type="button" variant="outline" onClick={() => setDialogInput(oracle.no_event_sentinel ?? "")} className="border-black/15 bg-transparent text-black">
+              No qualifying post by the deadline
+            </Button>
+          ) : null}
+          {actionError ? (
+            <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">{actionError}</div>
           ) : null}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setResolutionOpen(false)} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
+            <Button type="button" variant="outline" onClick={() => setDialog(null)} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
               Cancel
             </Button>
-            <Button type="button" onClick={() => void submitResolution(resolutionEvidence)} disabled={resolving || !resolutionEvidence.trim()} className="bg-black text-white hover:bg-[color:var(--brand-lavender)]">
-              {resolving ? <Spinner /> : <ExternalLink className="size-4" aria-hidden />}
-              Submit resolution
+            <Button
+              type="button"
+              disabled={Boolean(busy) || !dialogInput.trim()}
+              onClick={() => {
+                if (dialog === "resolve") void submitResolution(dialogInput);
+                else if (dialog === "announce_void") void run("Announce void", () => callOracle(address as Address, "announce_void", [dialogInput.trim()]), "Void announced.");
+                else void run("Set anchor", () => callOracle(address as Address, "set_anchor", [dialogInput.trim()]), "Anchor post set.");
+              }}
+              className="bg-black text-white hover:bg-[color:var(--brand-lavender)]"
+            >
+              {busy ? <Spinner /> : <ExternalLink className="size-4" aria-hidden />}
+              {dialog === "resolve" ? "Submit attempt" : dialog === "announce_void" ? "Announce" : "Set anchor"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -476,224 +451,87 @@ export function OracleDetailsPage({ address }: OracleDetailsPageProps) {
   );
 }
 
-function TransactionDialog({
-  transaction,
-  tab,
-  copyStatus,
-  onTabChange,
-  onCopy,
-  onOpenChange,
+function OwnerPanel({
+  busy,
+  oracle,
+  pendingVoid,
+  anchorMissing,
+  onAnnounce,
+  onCancel,
+  onExecute,
+  onSetAnchor,
 }: {
-  transaction: Transaction | null;
-  tab: TransactionTab;
-  copyStatus: string;
-  onTabChange: (tab: TransactionTab) => void;
-  onCopy: (transaction: Transaction) => Promise<void>;
-  onOpenChange: (open: boolean) => void;
+  busy: string | null;
+  oracle: Oracle;
+  pendingVoid: ReturnType<typeof voidState>;
+  anchorMissing: boolean;
+  onAnnounce: () => void;
+  onCancel: () => void;
+  onExecute: () => void;
+  onSetAnchor: () => void;
 }) {
-  const selectedTransactionObject = useMemo(() => sanitizeTransactionForDisplay(transaction), [transaction]);
-  const leaderReceipt = useMemo(
-    () => normalizeLeaderReceipt(selectedTransactionObject?.consensus_data?.leader_receipt),
-    [selectedTransactionObject],
-  );
-  const participants = useMemo(() => getNodeConfigParticipants(selectedTransactionObject), [selectedTransactionObject]);
-  const decodedCalldata = useMemo(
-    () => decodeCalldata(selectedTransactionObject?.data?.calldata ?? selectedTransactionObject?.txDataDecoded),
-    [selectedTransactionObject],
-  );
-  const prettyJson = useMemo(
-    () => (selectedTransactionObject ? JSON.stringify(selectedTransactionObject, null, 2) : ""),
-    [selectedTransactionObject],
-  );
-
+  if (!oracle.allow_admin_void && !anchorMissing) return null;
   return (
-    <Dialog open={Boolean(transaction)} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-hidden sm:max-w-5xl">
-        <DialogHeader>
-          <DialogTitle>Transaction Details</DialogTitle>
-          <DialogDescription className="break-all font-mono">
-            {transaction ? transactionId(transaction) : ""}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-wrap gap-1 rounded-md border border-black/10 bg-black/5 p-1">
-          {(["overview", "consensus", "validators", "raw"] as TransactionTab[]).map((item) => (
-            <button
-              key={item}
-              type="button"
-              onClick={() => onTabChange(item)}
-              className={`h-8 rounded px-3 text-sm capitalize transition ${
-                tab === item ? "bg-black text-white" : "text-black/55 hover:text-black"
-              }`}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
-
-        <div className="min-h-0 overflow-y-auto pr-1">
-          {tab === "overview" ? (
-            <div className="grid gap-4 md:grid-cols-2">
-              <InfoBlock label="Type" value={selectedTransactionObject ? transactionType(selectedTransactionObject) : "Unknown"} />
-              <InfoBlock label="Status" value={String(selectedTransactionObject?.statusName || selectedTransactionObject?.status || "Unknown")} />
-              <InfoBlock label="Created" value={formatDate(selectedTransactionObject?.created_at || selectedTransactionObject?.createdTimestamp)} />
-              <InfoBlock label="Appealed" value={selectedTransactionObject?.appealed ? "Yes" : "No"} />
-              <div className="rounded-md border border-black/10 bg-white/50 p-4 md:col-span-2">
-                <p className="text-sm font-medium">Calldata</p>
-                {decodedCalldata ? (
-                  <div className="mt-3 space-y-2 text-sm">
-                    <p><span className="text-muted-foreground">Method:</span> {decodedCalldata.method}</p>
-                    {decodedCalldata.args ? (
-                      <p className="break-all"><span className="text-muted-foreground">Arguments:</span> {decodedCalldata.args}</p>
-                    ) : null}
-                  </div>
-                ) : (
-                  <p className="mt-3 text-sm text-muted-foreground">No calldata available</p>
-                )}
-              </div>
-            </div>
-          ) : null}
-
-          {tab === "consensus" ? (
-            <div className="space-y-4">
-              <div className="rounded-md border border-black/10 bg-white/50 p-4 text-sm">
-                <p><span className="text-black/55">Leader:</span> {String(leaderReceipt?.node_config?.address || "Unknown")}</p>
-                <p className="mt-1"><span className="text-black/55">Execution:</span> {leaderReceipt?.execution_result || "Unknown"}</p>
-                <p className="mt-1"><span className="text-black/55">Vote:</span> {leaderReceipt?.vote || "No vote"}</p>
-              </div>
-              <EqOutputs outputs={leaderReceipt?.eq_outputs} />
-            </div>
-          ) : null}
-
-          {tab === "validators" ? (
-            <div className="grid gap-3 md:grid-cols-2">
-              {participants.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No participants available.</p>
-              ) : null}
-              {participants.map((participant, index) => (
-                <div key={`${participant.mode}-${participant.node_config.address || index}`} className="rounded-md border border-black/10 bg-white/50 p-4 text-sm">
-                  <p className="font-medium capitalize">{participant.mode}</p>
-                  <p className="mt-2 break-all"><span className="text-black/55">Address:</span> {participant.node_config.address || "Unknown"}</p>
-                  <p className="mt-1"><span className="text-black/55">Vote:</span> {participant.vote || "No vote"}</p>
-                  <p className="mt-1"><span className="text-black/55">Execution:</span> {participant.execution_result || "Unknown"}</p>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {tab === "raw" ? (
-            <CodeBlock code={prettyJson} language="json" showLineNumbers className="max-h-[58vh] overflow-auto">
-              <CodeBlockHeader>
-                <CodeBlockTitle>transaction.json</CodeBlockTitle>
-                <CodeBlockActions>
-                  <CodeBlockCopyButton />
-                </CodeBlockActions>
-              </CodeBlockHeader>
-            </CodeBlock>
-          ) : null}
-        </div>
-
-        <DialogFooter>
-          {transaction ? (
-            <Button type="button" variant="outline" onClick={() => void onCopy(transaction)} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
-              <Copy className="size-4" aria-hidden />
-              {copyStatus || "Copy raw"}
+    <section className="brand-surface mt-6 flex flex-col gap-3 rounded-md p-5 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p className="text-xs font-medium uppercase tracking-[0.18em] text-black/45">Owner actions</p>
+        <p className="mt-1 text-sm text-black/60">
+          {anchorMissing
+            ? "Set the anchor post before the market can resolve."
+            : "Voiding refunds everyone and never picks a winner. It is announced first and executes after the delay."}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {anchorMissing ? (
+          <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={onSetAnchor} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
+            Set anchor post
+          </Button>
+        ) : null}
+        {oracle.allow_admin_void && !pendingVoid.pending ? (
+          <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={onAnnounce} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
+            <Hourglass className="size-4" aria-hidden />
+            Announce void
+          </Button>
+        ) : null}
+        {pendingVoid.pending ? (
+          <>
+            <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={onCancel} className="border-black/15 bg-transparent text-black hover:bg-black hover:text-white">
+              {busy === "Cancel void" ? <Spinner /> : null}
+              Cancel void
             </Button>
-          ) : null}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            <Button type="button" disabled={Boolean(busy) || !pendingVoid.executable} onClick={onExecute} className="bg-black text-white hover:bg-[color:var(--brand-lavender)]">
+              {busy === "Execute void" ? <Spinner /> : <Ban className="size-4" aria-hidden />}
+              Execute void
+            </Button>
+          </>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
-function EqOutputs({ outputs }: { outputs?: Record<string, unknown> | unknown[] }) {
-  if (!outputs || (Array.isArray(outputs) && outputs.length === 0)) {
-    return <p className="text-sm text-muted-foreground">No equivalence outputs available.</p>;
-  }
-
-  const entries = Array.isArray(outputs)
-    ? outputs.map((value, index) => [String(index), value] as const)
-    : Object.entries(outputs);
-
-  return (
-    <div className="space-y-3">
-      <h3 className="text-sm font-medium">Equivalence outputs</h3>
-      {entries.map(([key, output]) => {
-        const decoded = decodeBase64(String(output));
-        const parsed = parseEqOutput(decoded);
-        return (
-          <div key={key} className="rounded-md border border-black/10 bg-white/50 p-4 text-sm">
-            <p className="mb-3 font-medium">{formatKey(key)}</p>
-            {parsed ? (
-              <div className="space-y-2">
-                {Object.entries(parsed).map(([parsedKey, value]) => (
-                  <div key={parsedKey}>
-                    <p className="text-muted-foreground">{formatKey(parsedKey)}</p>
-                    <p className="mt-1 break-words">{String(value)}</p>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="break-all text-muted-foreground">{decoded}</p>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function InfoBlock({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border border-black/10 bg-white/50 p-4">
-      <p className="text-sm text-black/55">{label}</p>
-      <p className="mt-1 break-words text-sm font-medium text-black">{value}</p>
-    </div>
-  );
-}
-
-function DetailRow({
-  label,
-  value,
-  multiline = false,
-}: {
-  label: string;
-  value?: string;
-  multiline?: boolean;
-}) {
+function DetailRow({ label, value, multiline = false, mono = false }: { label: string; value?: string; multiline?: boolean; mono?: boolean }) {
   return (
     <div className="grid gap-2 px-5 py-4 sm:grid-cols-3 sm:gap-4">
       <dt className="text-sm font-medium text-black/50">{label}</dt>
-      <dd className={`text-sm text-black sm:col-span-2 ${multiline ? "whitespace-pre-wrap break-words" : ""}`}>
+      <dd className={`text-sm text-black sm:col-span-2 ${multiline ? "whitespace-pre-wrap break-words" : "break-words"} ${mono ? "break-all font-mono text-xs" : ""}`}>
         {value || "Not specified"}
       </dd>
     </div>
   );
 }
 
-function DetailList({
-  label,
-  values,
-  emptyText = "None",
-  linkValues = false,
-}: {
-  label: string;
-  values?: string[];
-  emptyText?: string;
-  linkValues?: boolean;
-}) {
+function DetailList({ label, values, emptyText = "None", linkValues = false }: { label: string; values?: string[]; emptyText?: string; linkValues?: boolean }) {
   return (
     <div className="grid gap-2 px-5 py-4 sm:grid-cols-3 sm:gap-4">
       <dt className="text-sm font-medium text-black/50">{label}</dt>
       <dd className="text-sm text-black sm:col-span-2">
         {values && values.length > 0 ? (
           <ul className="space-y-2">
-            {values.map((value) => (
-              <li key={value} className="break-words rounded-md bg-black/5 px-3 py-2">
+            {values.map((value, index) => (
+              <li key={`${index}-${value}`} className="break-words rounded-md bg-black/5 px-3 py-2">
                 {linkValues ? (
-                  <a href={value} target="_blank" rel="noreferrer" className="text-[color:var(--brand-blue)] hover:underline">
-                    {value}
-                  </a>
+                  <a href={value} target="_blank" rel="noreferrer" className="text-[color:var(--brand-blue)] hover:underline">{value}</a>
                 ) : value}
               </li>
             ))}

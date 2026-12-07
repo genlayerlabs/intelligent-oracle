@@ -17,7 +17,7 @@ Run the following verification steps and report results:
 
 3. **Python contract tests, optional when the GenLayer test environment is available:**
    ```bash
-   python3 -m venv .venv && . .venv/bin/activate && python -m pip install -r test/requirements.txt -q && python -m pytest test/ -v
+   python3.12 -m venv .venv && . .venv/bin/activate && python -m pip install -r tests/requirements.txt -q && python3 intelligent-contracts/build.py --check && python -m pytest -c tests/pytest.ini tests/direct
    ```
 
 Report a summary of pass/fail for each step. If any step fails, show the relevant error output. Do not run deployment commands as part of routine verification.

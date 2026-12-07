@@ -1,6 +1,6 @@
 # Intelligent Oracle
 
-A reference Next.js app for creating, deploying, and monitoring AI-powered prediction-market oracles on GenLayer. Draft a market in plain English, sign the create transaction from your own wallet, and let validator consensus resolve it against live web evidence.
+A reference Next.js app for creating, deploying, and monitoring AI-powered prediction-market oracles on GenLayer. Draft a market in plain English (2 to 64 outcomes), sign the create transaction from your own wallet, and let validator consensus resolve it against live web evidence or a post on X. It runs on GenLayer Studio and the Bradbury and Clarke testnets.
 
 ## What changed from the previous architecture
 
@@ -12,7 +12,9 @@ This repo previously shipped four moving parts behind a `docker-compose`: a Nuxt
 - `docker-compose.yml` → removed. Hosted GenLayer Studio (`https://studio.genlayer.com/api`) is the default; localnet is one env var away.
 - Server-side bridge signer key → removed. Create and resolve transactions are signed by the user's connected wallet.
 
-The Python contracts in `intelligent-contracts/` and the standalone deploy scripts in `scripts/` are unchanged.
+The contracts are now **Intelligent Oracle v2** (GenVM v0.6, Bradbury Phase 3 and Clarke): see [`intelligent-contracts/README.md`](intelligent-contracts/README.md) and [`intelligent-contracts/CONTRACT_API.md`](intelligent-contracts/CONTRACT_API.md). The app targets the v2 ABI (`create_oracle`, `resolve_with_attempt`, the on-chain attempt log, void and expiry).
+
+Market drafting rules (silent refund, outcome coverage, public verifiability, source depth) are in [`docs/rule-writing-guide.md`](docs/rule-writing-guide.md) and are enforced by the deterministic lint in `src/lib/lint/`, which the wizard, the assistant and agents share. The market spec schema is [`docs/market-spec.schema.json`](docs/market-spec.schema.json), with samples in `docs/samples/`.
 
 ## Prerequisites
 
@@ -40,14 +42,15 @@ npm run dev
   - `/` — landing page
   - `/assistant` — AI-driven oracle drafting wizard
   - `/explorer` — registry of deployed oracles
-  - `/oracle/[address]` — oracle detail, transaction inspection, and resolution
+  - `/oracle/[address]` — oracle detail, attempt log, resolution, void and expiry
   - `/docs` — get-started guide
   - `/api/chat` — OpenRouter-backed streaming chat
+  - `/api/genlayer-rpc/[network]` — read-only proxy to the network's node RPC (`gen_call`; the testnet node RPC has no CORS)
 - `src/components` — React UI for landing, docs, wizard, and explorer
-- `src/lib` — shared validation, AI message parsing, GenLayer client hooks, and display helpers
-- `intelligent-contracts/` — GenLayer Python contracts
+- `src/lib` — shared validation, the market lint (`src/lib/lint`), AI message parsing, GenLayer client hooks, and display helpers
+- `intelligent-contracts/` — GenLayer Python contracts: `src/` modules, built into deployable `dist/` files by `build.py`
 - `scripts/` — separate npm package for factory deployment, kept outside root app commands
-- `test/` — Python E2E tests and seed helpers
+- `tests/direct/` — Python direct-mode contract tests (genlayer-test)
 
 ## Environment
 
@@ -59,18 +62,26 @@ OPENROUTER_API_KEY=...
 OPENROUTER_MODEL=openai/gpt-5-mini
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 
+# Optional default evidence proxy for "post on X" markets
+EVIDENCE_PROXY_URL_TEMPLATE=https://proxy.example/api/post?url={url}
+
 # Bundled into the browser build
-NEXT_PUBLIC_GENLAYER_RPC_URL=https://studio.genlayer.com/api
-NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS=0x...
+NEXT_PUBLIC_GENLAYER_NETWORK=studionet        # studionet | testnetBradbury | testnetClarke | localnet
+NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS=0x...      # v2 factory for the default network
 NEXT_PUBLIC_PRIVY_APP_ID=...
 # Optional
 NEXT_PUBLIC_PRIVY_CLIENT_ID=...
-
-# Legacy fallback during migration
-NEXT_PUBLIC_IC_REGISTRY_ADDRESS=0x...
+NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS=0x...       # network switch
+NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_SOURCE_CHECK_ADDRESS=0x...  # advisory source check
+NEXT_PUBLIC_BRADBURY_READ_RPC_URL=https://rpc.bradbury.genlayer.com          # default
+NEXT_PUBLIC_CLARKE_READ_RPC_URL=...                                          # none published yet
+NEXT_PUBLIC_LOCALNET_RPC_URL=http://localhost:4000/api
+NEXT_PUBLIC_GENLAYER_RPC_URL=...      # write RPC override, default network
+NEXT_PUBLIC_GENLAYER_READ_RPC_URL=... # read RPC override, default network
+NEXT_PUBLIC_IC_REGISTRY_ADDRESS=0x... # legacy alias of the factory address
 ```
 
-`OPENROUTER_*` values are server-only. GenLayer reads and writes use the browser-visible `NEXT_PUBLIC_*` values; write transactions are signed by the connected wallet.
+`OPENROUTER_*` and `EVIDENCE_PROXY_URL_TEMPLATE` are server-only. Writes are signed by the connected wallet against the chain RPC and carry estimated fees on fee-policy networks. Reads (`gen_call`) go to the node RPC: directly on Studio, through `/api/genlayer-rpc/<network>` on testnets. The header's network switch shows networks that have a factory configured. Without `NEXT_PUBLIC_PRIVY_APP_ID` the app runs read-only. Public network pointers for agents are in `public/oracle-meta.json` (per network; `null` until a v2 factory is published).
 
 ## Verification
 
@@ -92,17 +103,19 @@ npm run build
 Contract tests (Python):
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r test/requirements.txt
-python -m pytest test/
+python -m pip install -r tests/requirements.txt
+python -m pytest -c tests/pytest.ini tests/direct
 ```
 
 Contract linting:
 
 ```bash
-genvm-lint check intelligent-contracts/IntelligentOracle.py
-genvm-lint check intelligent-contracts/IntelligentOracleFactory.py
+python3 intelligent-contracts/build.py --check
+python -m pip install "genvm-linter==0.11.1rc2"
+export GENVM_REPO=genlayerlabs/genvm-manager GENVM_VERSION=v0.6.0-rc17
+for c in intelligent-contracts/dist/*.py; do genvm-lint check "$c"; done
 ```
 
 ## Factory Deployment
@@ -113,10 +126,10 @@ The factory deploy script is a separate npm package and is user-invoked only.
 cd scripts
 npm install
 cp .env.example .env
-npm run deploy
+NETWORK=studionet npm run deploy
 ```
 
-The script deploys `IntelligentOracleFactory` with the `IntelligentOracle` source passed into its constructor, then prints the factory address. Paste that address into `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS` in the root app's `.env`.
+The script deploys an empty `IntelligentOracleFactory`, adds the `web` and `tweet_proxy` kinds, and writes the factory address to the root `.env.local` as `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS`. On Studio it uses an ephemeral key when `PRIVATE_KEY` is unset; testnets need a funded key.
 
 ## Branding / Forking
 
@@ -127,7 +140,7 @@ Repo URL, owner name, and optional Discord invite are centralized in `src/lib/si
 - Next.js 16 App Router, React 19, TypeScript
 - Tailwind CSS v4
 - Vercel AI SDK v6 with `@ai-sdk/react` and `@openrouter/ai-sdk-provider`
-- `genlayer-js` 1.x
+- `genlayer-js` 2.x (studionet, localnet, testnetBradbury, testnetClarke)
 - GenVM Python intelligent contracts
 - Observability: Vercel Web Analytics + Speed Insights (mounted in `src/app/layout.tsx`)
 

@@ -12,15 +12,16 @@ allowed-tools:
 
 Use this skill when contract behavior must be checked against a real GenLayer environment such as hosted Studio, local Studio, or a testnet.
 
-The routine Python suite in this repo is direct-mode pytest under `test/`. There is currently no committed `gltest.config.yaml` or `tests/integration/` scaffold. Do not invent one for routine verification unless the user asks for live integration coverage.
+The routine Python suite in this repo is direct-mode pytest under `tests/direct/`. There is currently no committed `gltest.config.yaml` or `tests/integration/` scaffold. Do not invent one for routine verification unless the user asks for live integration coverage.
 
 ## Current Repo Defaults
 
-- Contract sources: `intelligent-contracts/`
+- Contract sources: `intelligent-contracts/src/`, built into `intelligent-contracts/dist/`
 - Factory deploy package: `scripts/`
 - Hosted Studio RPC default: `https://studio.genlayer.com/api`
 - Root app RPC envs: `GENLAYER_RPC_URL` and `NEXT_PUBLIC_GENLAYER_RPC_URL`
-- Registry envs: `IC_REGISTRY_ADDRESS` and `NEXT_PUBLIC_IC_REGISTRY_ADDRESS`
+- Factory env: `NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS`
+- Before any live write: `cd scripts && NETWORK=<network> npm run load-check` (no key, no transaction)
 
 ## Live Smoke Test Options
 
@@ -52,12 +53,12 @@ tests/integration/
 gltest.config.yaml
 ```
 
-The config should point `contract_path` at `intelligent-contracts/`, not a generic `contracts/` folder.
+The config should point `contract_path` at `intelligent-contracts/dist/`, not a generic `contracts/` folder.
 
 Example shape:
 
 ```yaml
-contract_path: intelligent-contracts/
+contract_path: intelligent-contracts/dist/
 
 networks:
   studionet: {}
