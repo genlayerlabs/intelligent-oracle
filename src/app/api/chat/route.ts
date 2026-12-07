@@ -72,7 +72,7 @@ export async function POST(request: Request) {
 
   const result = streamText({
     model: openrouter.chat(model),
-    system: buildInitialPrompt({ sourcesCatalogBlock, evidenceProxyUrl }),
+    system: buildInitialPrompt({ sourcesCatalogBlock, evidenceProxyUrl, catalogLookup: catalog }),
     messages: await convertToModelMessages(body.messages),
     maxOutputTokens: 2400,
     providerOptions: {

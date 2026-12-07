@@ -1,13 +1,13 @@
 {
   "contractVersion": "2.0.0",
-  "defaultNetwork": "studionet",
+  "defaultNetwork": "testnetBradbury",
   "networks": {
     "studionet": {
       "label": "Studio",
       "chainId": 61999,
       "rpcUrl": "https://studio.genlayer.com/api",
       "readRpcUrl": "https://studio.genlayer.com/api",
-      "factoryAddress": null,
+      "factoryAddress": "0x71AF97a9F5a040E033E1578270C10e4BEaDb27be",
       "sourceCheckAddress": null
     },
     "testnetBradbury": {
@@ -34,5 +34,5 @@
     "factoryAddress": "0x4E763eE8012771846270ba88d6eBABeE29a8DD08",
     "note": "v1 factory (binary outcomes, create_oracle(config)). Not compatible with this app."
   },
-  "updatedAt": "2026-12-04"
+  "updatedAt": "2026-12-07"
 }

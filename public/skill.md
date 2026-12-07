@@ -33,10 +33,10 @@ GET https://intelligentoracle.com/oracle-meta.json
 ```json
 {
   "contractVersion": "2.0.0",
-  "defaultNetwork": "studionet",
+  "defaultNetwork": "testnetBradbury",
   "networks": {
-    "studionet":       { "chainId": 61999, "rpcUrl": "https://studio.genlayer.com/api", "readRpcUrl": "https://studio.genlayer.com/api", "factoryAddress": "0x… or null", "sourceCheckAddress": null },
-    "testnetBradbury": { "chainId": 4221, "rpcUrl": "https://rpc.testnet-chain.genlayer.com", "readRpcUrl": "https://rpc.bradbury.genlayer.com", "factoryAddress": null, "sourceCheckAddress": null },
+    "studionet":       { "chainId": 61999, "rpcUrl": "https://studio.genlayer.com/api", "readRpcUrl": "https://studio.genlayer.com/api", "factoryAddress": "0x…", "sourceCheckAddress": null },
+    "testnetBradbury": { "chainId": 4221, "rpcUrl": "https://rpc.testnet-chain.genlayer.com", "readRpcUrl": "https://rpc.bradbury.genlayer.com", "factoryAddress": "0x…", "sourceCheckAddress": "0x…" },
     "testnetClarke":   { "chainId": 4221, "rpcUrl": "https://rpc.testnet-chain.genlayer.com", "readRpcUrl": null, "factoryAddress": null, "sourceCheckAddress": null }
   },
   "legacy": { "factoryAddress": "0x…", "note": "v1 factory, not compatible" },
@@ -44,6 +44,7 @@ GET https://intelligentoracle.com/oracle-meta.json
 }
 ```
 
+- Always read the addresses from the live file; the values above are placeholders. Bradbury is the default network.
 - When a network's `factoryAddress` is `null`, no public v2 factory exists there yet. Ask the user for one, or deploy your own (see the end of this skill).
 - Never use `legacy.factoryAddress` with this skill.
 - **Reads** (`gen_call`) go to the node RPC (`readRpcUrl`). The chain RPC does not serve `gen_call`. With genlayer-js, set `endpoint` to the read RPC.

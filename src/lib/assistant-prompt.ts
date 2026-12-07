@@ -2,9 +2,58 @@ function formatToday(today: Date): string {
   return today.toISOString().slice(0, 10);
 }
 
+const EDITORIAL_SOURCES = `Verified data sources — preferred picks by market topic. These are editorial defaults; the live catalog appended at the end of this prompt is the authoritative reachability check. If the live catalog marks a host as BLOCKED or REROUTE, follow the catalog, not this topic list.
+- Weather: wunderground.com (global default). Use weather.gov for US-specific markets, weather.gov.hk for Hong Kong.
+- Crypto prices: api.binance.com (pair candles + spot, preferred). Use hermes.pyth.network for latest spot prices, benchmarks.pyth.network for historical Pyth data.
+- Soccer / football:
+  - espn.com for major leagues (Bundesliga, EPL, La Liga, Ligue 1/2, Argentine, Saudi, Peruvian, Bolivian, Colombian, Mexican, Scottish, Costa Rican, Czech, Turkish, Russian, Romanian, Norwegian, J-League) and for international tournaments (World Cup, Euros, Copa America).
+  - foxsports.com for Italian Serie A/B and English Championship (EFL).
+  - flashscore.com for Brazilian Serie A/B.
+  - uefa.com for Champions League.
+  - nwslsoccer.com for NWSL, mlssoccer.com for MLS, indiansuperleague.com for Indian Super League.
+- Basketball: espn.com (covers both NBA and WNBA scoreboards).
+- Hockey: nhl.com for NHL; en.khl.ru for KHL.
+- Esports: gol.gg for League of Legends matches, vlr.gg for Valorant, api.opendota.com for Dota 2 match data, liquipedia.net for Call of Duty / StarCraft 2 / Rainbow Six / Overwatch and event-level coverage.
+- Combat sports: ufc.com for UFC events, espn.com for MMA fallback.
+- Golf: espn.com (PGA Tour leaderboard). NEVER use pgatour.com.
+- App Store rankings: apps.apple.com (iPhone charts at /us/charts/iphone).
+- Box office: the-numbers.com.
+- Polymarket user activity: xtracker.polymarket.com.
+- Earthquakes: earthquake.usgs.gov.
+- Climate / temperature anomalies: data.giss.nasa.gov.
+- US air-travel volume: tsa.gov.
+- Maritime / port activity: portwatch.imf.org.
+- Politics / elections: prefer the relevant national electoral authority; fall back to apnews.com.`;
+
+/** Domains named in the editorial topic list. */
+export function editorialSourceDomains(): string[] {
+  return [...new Set(EDITORIAL_SOURCES.match(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/g) ?? [])];
+}
+
+export type CatalogStatusLookup = (host: string) => { status: string; alternative?: string } | undefined;
+
+/**
+ * Editorial picks the catalogue currently marks unreachable, as one prompt line, so the model
+ * does not propose a source the draft check would flag anyway.
+ */
+export function editorialCatalogConflicts(lookup?: CatalogStatusLookup): string {
+  if (!lookup) return "";
+  const notes: string[] = [];
+  for (const domain of editorialSourceDomains()) {
+    const entry = lookup(domain);
+    if (entry?.status === "blocked") notes.push(`${domain} (blocked: pick another source)`);
+    else if (entry?.status === "alt" && entry.alternative) notes.push(`${domain} (use ${entry.alternative} instead)`);
+  }
+  return notes.length
+    ? `\nThe catalog currently marks these topic picks as unreachable. Do not draft with them: ${notes.join("; ")}.`
+    : "";
+}
+
 export interface BuildInitialPromptOptions {
   today?: Date;
   sourcesCatalogBlock?: string;
+  /** Catalogue lookup: flags editorial topic picks the catalogue marks blocked or rerouted. */
+  catalogLookup?: CatalogStatusLookup;
   /** Default evidence proxy URL template for tweet_proxy markets (server config), if any. */
   evidenceProxyUrl?: string;
 }
@@ -17,6 +66,7 @@ export function buildInitialPrompt(
   const proxyLine = options.evidenceProxyUrl?.trim()
     ? `Use evidenceProxyUrl "${options.evidenceProxyUrl.trim()}" unless the user gives another.`
     : "No default evidence proxy is configured: if the user has not given an https:// template containing {url}, leave evidenceProxyUrl empty and say in your reply that it must be filled in on the right.";
+  const catalogConflicts = editorialCatalogConflicts(options.catalogLookup);
   const catalogSection = options.sourcesCatalogBlock?.trim()
     ? `\n\n${options.sourcesCatalogBlock.trim()}\n`
     : "";
@@ -70,28 +120,7 @@ Behavior:
 - The tool runs a deterministic draft check and returns issues (blocking) and warnings. Fix every issue in the next call. Address warnings that change settlement (missing catch-all outcome, no refund window, a homepage URL); mention any you leave.
 - Refinement requests like "Add another source domain", "Tighten the resolution rule", "Push the resolution date back a week" are commitments, not questions. Pick a sensible specific change yourself and re-draft. Do not ask the user which one — they will edit if they want something different.
 
-Verified data sources — preferred picks by market topic. These are editorial defaults; the live catalog appended at the end of this prompt is the authoritative reachability check. If the live catalog marks a host as BLOCKED or REROUTE, follow the catalog, not this topic list.
-- Weather: wunderground.com (global default). Use weather.gov for US-specific markets, weather.gov.hk for Hong Kong.
-- Crypto prices: api.binance.com (pair candles + spot, preferred). Use hermes.pyth.network for latest spot prices, benchmarks.pyth.network for historical Pyth data.
-- Soccer / football:
-  - espn.com for major leagues (Bundesliga, EPL, La Liga, Ligue 1/2, Argentine, Saudi, Peruvian, Bolivian, Colombian, Mexican, Scottish, Costa Rican, Czech, Turkish, Russian, Romanian, Norwegian, J-League) and for international tournaments (World Cup, Euros, Copa America).
-  - foxsports.com for Italian Serie A/B and English Championship (EFL).
-  - flashscore.com for Brazilian Serie A/B.
-  - uefa.com for Champions League.
-  - nwslsoccer.com for NWSL, mlssoccer.com for MLS, indiansuperleague.com for Indian Super League.
-- Basketball: espn.com (covers both NBA and WNBA scoreboards).
-- Hockey: nhl.com for NHL; en.khl.ru for KHL.
-- Esports: gol.gg for League of Legends matches, vlr.gg for Valorant, api.opendota.com for Dota 2 match data, liquipedia.net for Call of Duty / StarCraft 2 / Rainbow Six / Overwatch and event-level coverage.
-- Combat sports: ufc.com for UFC events, espn.com for MMA fallback.
-- Golf: espn.com (PGA Tour leaderboard). NEVER use pgatour.com.
-- App Store rankings: apps.apple.com (iPhone charts at /us/charts/iphone).
-- Box office: the-numbers.com.
-- Polymarket user activity: xtracker.polymarket.com.
-- Earthquakes: earthquake.usgs.gov.
-- Climate / temperature anomalies: data.giss.nasa.gov.
-- US air-travel volume: tsa.gov.
-- Maritime / port activity: portwatch.imf.org.
-- Politics / elections: prefer the relevant national electoral authority; fall back to apnews.com.
+${EDITORIAL_SOURCES}${catalogConflicts}
 
 If a market topic does not fit any category above (e.g., a niche industry data source), check the live catalog at the end of this prompt first. If the host appears as REACHABLE, use it. If it appears as REROUTE, swap to the alternative. If it appears as BLOCKED or is absent entirely, draft with a single best-guess domain and note in the chat reply that the source is not on the verified list and the user should confirm or replace it.
 - Use concise, professional product copy. Do not use emoji or decorative symbols.

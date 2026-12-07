@@ -49,11 +49,11 @@ OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 EVIDENCE_PROXY_URL_TEMPLATE=https://proxy.example/api/post?url={url}
 
 # Bundled into the browser build
-NEXT_PUBLIC_GENLAYER_NETWORK=studionet          # studionet | testnetBradbury | testnetClarke | localnet
-NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS=0x...        # v2 factory for the default network
 NEXT_PUBLIC_PRIVY_APP_ID=...
-# Optional
-NEXT_PUBLIC_BRADBURY_FACTORY_ADDRESS=0x...      # per-network factories for the network switch
+# Optional: defaults come from oracle-meta.json (Bradbury, published factories)
+NEXT_PUBLIC_GENLAYER_NETWORK=testnetBradbury    # studionet | testnetBradbury | testnetClarke | localnet
+NEXT_PUBLIC_STUDIONET_FACTORY_ADDRESS=0x...     # your own factory, per network
+NEXT_PUBLIC_BRADBURY_FACTORY_ADDRESS=0x...
 NEXT_PUBLIC_CLARKE_FACTORY_ADDRESS=0x...
 NEXT_PUBLIC_BRADBURY_READ_RPC_URL=https://rpc.bradbury.genlayer.com
 NEXT_PUBLIC_BRADBURY_SOURCE_CHECK_ADDRESS=0x... # advisory source check in the wizard

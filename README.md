@@ -66,22 +66,22 @@ OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 EVIDENCE_PROXY_URL_TEMPLATE=https://proxy.example/api/post?url={url}
 
 # Bundled into the browser build
-NEXT_PUBLIC_GENLAYER_NETWORK=studionet        # studionet | testnetBradbury | testnetClarke | localnet
-NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS=0x...      # v2 factory for the default network
 NEXT_PUBLIC_PRIVY_APP_ID=...
 # Optional
+NEXT_PUBLIC_GENLAYER_NETWORK=testnetBradbury  # studionet | testnetBradbury | testnetClarke | localnet; default from oracle-meta.json
 NEXT_PUBLIC_PRIVY_CLIENT_ID=...
-NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS=0x...       # network switch
-NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_SOURCE_CHECK_ADDRESS=0x...  # advisory source check
+NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_FACTORY_ADDRESS=0x...       # your own factory; default from oracle-meta.json
+NEXT_PUBLIC_{STUDIONET,BRADBURY,CLARKE,LOCALNET}_SOURCE_CHECK_ADDRESS=0x...  # advisory source check; default from oracle-meta.json
 NEXT_PUBLIC_BRADBURY_READ_RPC_URL=https://rpc.bradbury.genlayer.com          # default
 NEXT_PUBLIC_CLARKE_READ_RPC_URL=...                                          # none published yet
 NEXT_PUBLIC_LOCALNET_RPC_URL=http://localhost:4000/api
-NEXT_PUBLIC_GENLAYER_RPC_URL=...      # write RPC override, default network
-NEXT_PUBLIC_GENLAYER_READ_RPC_URL=... # read RPC override, default network
-NEXT_PUBLIC_IC_REGISTRY_ADDRESS=0x... # legacy alias of the factory address
+# Legacy single-network variables: they apply to NEXT_PUBLIC_GENLAYER_NETWORK, or to studionet when it is unset
+NEXT_PUBLIC_ORACLE_FACTORY_ADDRESS=0x... # used only if it is a v2 factory (alias: NEXT_PUBLIC_IC_REGISTRY_ADDRESS)
+NEXT_PUBLIC_GENLAYER_RPC_URL=...         # write RPC override; ignored if the host serves another network
+NEXT_PUBLIC_GENLAYER_READ_RPC_URL=...    # read RPC override, same rule
 ```
 
-`OPENROUTER_*` and `EVIDENCE_PROXY_URL_TEMPLATE` are server-only. Writes are signed by the connected wallet against the chain RPC and carry estimated fees on fee-policy networks. Reads (`gen_call`) go to the node RPC: directly on Studio, through `/api/genlayer-rpc/<network>` on testnets. The header's network switch shows networks that have a factory configured. Without `NEXT_PUBLIC_PRIVY_APP_ID` the app runs read-only. Public network pointers for agents are in `public/oracle-meta.json` (per network; `null` until a v2 factory is published).
+`OPENROUTER_*` and `EVIDENCE_PROXY_URL_TEMPLATE` are server-only. Writes are signed by the connected wallet against the chain RPC and carry estimated fees on fee-policy networks. Reads (`gen_call`) go to the node RPC: directly on Studio, through `/api/genlayer-rpc/<network>` on testnets. The header's network switch shows networks that have a factory configured. Without `NEXT_PUBLIC_PRIVY_APP_ID` the app runs read-only. Public network pointers for agents are in `public/oracle-meta.json` (per network; `null` until a v2 factory is published). The app bundles the same file: with no GenLayer env at all it opens on Bradbury and uses the published factories and SourceCheck.
 
 ## Verification
 
