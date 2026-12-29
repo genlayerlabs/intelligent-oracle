@@ -31,6 +31,15 @@ _PDF_GLYPHS = {
 }
 
 
+# Adobe's standard encoding, where it is not ASCII. Its accents (193 to 207) are left out: they read as U+FFFD.
+_PDF_STANDARD = {39: "\u2019", 96: "\u2018", 208: "\u2014"}
+for _at, _chars in ((161, "\u00a1\u00a2\u00a3\u2044\u00a5\u0192\u00a7\u00a4'\u201c\u00ab\u2039\u203a\ufb01\ufb02"), (177, "\u2013\u2020\u2021\u00b7"),
+                    (182, "\u00b6\u2022\u201a\u201e\u201d\u00bb\u2026\u2030"), (191, "\u00bf"), (225, "\u00c6"), (227, "\u00aa"),
+                    (232, "\u0141\u00d8\u0152\u00ba"), (241, "\u00e6"), (245, "\u0131"), (248, "\u0142\u00f8\u0153\u00df")):
+    _PDF_STANDARD.update({_at + _i: _c for _i, _c in enumerate(_chars)})
+_PDF_STANDARD.update({174: "fi", 175: "fl"})
+
+
 class _PdfOp(bytes):
     """A bare word: an operator, or a keyword such as ``endobj``."""
 
@@ -253,6 +262,8 @@ class _Pdf:
                     body, pos, nums = self.unpack(head, raw), 0, []
                     for _ in range(2 * head["N"]):
                         n, pos = self.value(body, pos)
+                        if type(n) is not int:
+                            raise ValueError("bad object stream")
                         nums.append(n)
                     self.packs[at] = {n: (body, head["First"] + o) for n, o in zip(nums[::2], nums[1::2])}
                 body, pos = self.packs[at][num]
@@ -275,7 +286,13 @@ class _Pdf:
     def codes(self, ref) -> dict:
         """A font's own map from character codes to text."""
         src, at, table, items = self.stream(ref), 0, {}, []
-        text = lambda b: b.decode("utf-16-be", "replace")
+
+        def text(b):
+            if len(b) > 64:
+                raise ValueError("bad character map")
+            self.spend("codes", len(b) // 2)
+            return b.decode("utf-16-be", "replace")
+
         while True:
             v, at = self.value(src, at)
             if v is None:
@@ -284,13 +301,13 @@ class _Pdf:
                 items.append(v)
                 continue
             if v == b"endbfchar":
-                self.spend("codes", len(items))
                 for a, b in zip(items[::2], items[1::2]):
                     table[int.from_bytes(a, "big")] = text(b)
             elif v == b"endbfrange":
                 for a, b, c in zip(items[::3], items[1::3], items[2::3]):
                     lo, hi = int.from_bytes(a, "big"), int.from_bytes(b, "big")
-                    self.spend("codes", max(0, hi - lo + 1))
+                    if hi - lo > 65535:
+                        raise ValueError("bad character map")
                     for k in range(hi - lo + 1):
                         if isinstance(c, list):
                             table[lo + k] = text(c[k]) if k < len(c) else "\ufffd"
@@ -313,9 +330,13 @@ class _Pdf:
                 base = enc.get("BaseEncoding") if isinstance(enc, dict) else enc
                 flags = (self.get(f.get("FontDescriptor")) or {}).get("Flags", 0)
                 own = f.get("Subtype") == "Type3" or not base and flags & 4 or f.get("BaseFont") in ("Symbol", "ZapfDingbats")
-                full = {} if own else {
-                    c: bytes([c]).decode("mac_roman" if base == "MacRomanEncoding" else "cp1252", "replace") for c in range(32, 256)
-                }
+                codec = {"MacRomanEncoding": "mac_roman", "WinAnsiEncoding": "cp1252"}.get(base)
+                if own or codec is None and base not in (None, "StandardEncoding"):
+                    full = {}
+                elif codec:
+                    full = {c: bytes([c]).decode(codec, "replace") for c in range(32, 256)}
+                else:
+                    full = {**{c: chr(c) for c in range(32, 127)}, **_PDF_STANDARD}
                 code = 0
                 for x in self.get(enc.get("Differences")) or [] if isinstance(enc, dict) else []:
                     if isinstance(x, str):
@@ -341,6 +362,8 @@ class _Pdf:
                 raise ValueError("text without a font")
             width, table = font
             self.spend("tokens", len(raw) // 4)
+            if len(raw) // width > self.left["text"]:
+                raise ValueError("over the limit: text")
             s = "".join(table.get(int.from_bytes(raw[i:i + width], "big"), "\ufffd") for i in range(0, len(raw), width))
             if mode in (3, 7) and s.strip():
                 raise ValueError("invisible text")
@@ -403,11 +426,7 @@ class _Pdf:
                     elif x < -200:
                         out.append(" ")
             elif v == b"BI":
-                m = re.compile(rb"\sID\s").search(src, at - 1)
-                m = m and re.compile(rb"\sEI(?=\s)").search(src, m.end())
-                if not m:
-                    raise ValueError("bad image")
-                at, image = m.end(), True
+                at, image = self.skip_image(src, at), True
             elif v == b"BDC" and args[0] == "OC":
                 self.layer((self.get(res.get("Properties")) or {})[args[1]])
             elif v == b"Do":
@@ -423,6 +442,42 @@ class _Pdf:
                 else:
                     image = True
             args = []
+
+    def skip_image(self, src: bytes, at: int) -> int:
+        """The end of an image written inside a page. Its size must be certain: page text could follow it."""
+        items = []
+        while True:
+            v, at = self.value(src, at)
+            if v is None or len(items) > 40:
+                raise ValueError("bad image")
+            if v == b"ID" and isinstance(v, _PdfOp):
+                break
+            items.append(v)
+        head, at = dict(zip(items[::2], items[1::2])), at + 1
+        get = lambda short, name, other=None: head.get(short, head.get(name, other))
+        filters = get("F", "Filter")
+        filters = filters if isinstance(filters, list) else [filters] if filters else []
+        if filters in (["Fl"], ["FlateDecode"]):
+            z = zlib.decompressobj()
+            self.spend("data", len(z.decompress(src[at:], self.left["data"] + 1)) + (len(src) - at) // 8)
+            if not z.eof:
+                raise ValueError("bad image")
+            at = len(src) - len(z.unused_data)
+        elif filters:
+            raise ValueError("unsupported image")
+        else:
+            space = get("CS", "ColorSpace")
+            space = space[0] if isinstance(space, list) and space else space
+            mask = get("IM", "ImageMask") == b"true"
+            parts = 1 if mask else {"G": 1, "DeviceGray": 1, "I": 1, "Indexed": 1, "RGB": 3, "DeviceRGB": 3, "CMYK": 4, "DeviceCMYK": 4}[space]
+            wide, high, bits = get("W", "Width"), get("H", "Height"), 1 if mask else get("BPC", "BitsPerComponent")
+            if not all(type(x) is int and x > 0 for x in (wide, high, bits)):
+                raise ValueError("bad image")
+            at += (wide * bits * parts + 7) // 8 * high
+        end = re.compile(rb"\s{0,2}EI(?=\s|\Z)").match(src, at)
+        if not end:
+            raise ValueError("bad image")
+        return end.end()
 
     def layer(self, ref) -> None:
         """Content in a layer is read only when the layer is one the file shows."""
@@ -477,6 +532,8 @@ def _pdf_text(data: bytes) -> str:
     """The text of a PDF, page by page. Raises when any of it cannot be read."""
     text = "\n".join(_Pdf(data).pages())
     text = re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t]+", " ", text)).strip()
+    if len(text) > _PDF_MAX_TEXT:
+        raise ValueError("over the limit: text")
     if text.count("\ufffd") * 50 > len(text):
         raise ValueError("unreadable characters")
     return text

@@ -19,7 +19,7 @@ payload, and add_kind sends a whole kind. Harder: GenVM gives one transaction 30
 for the messages it emits, and create_oracle emits a deploy message carrying the kind's code
 plus the market's kwargs (measured 2026-12-04 with gen_call). The commented kinds were
 ~36 KB and could not be created at all; minified (~27 KB) a market's kwargs get ~2.5 KB.
-The web kind also stores its helpers compressed (PACKED below): ~26.5 KB with the PDF reader.
+The web kind also stores its helpers compressed (PACKED below): ~27.4 KB with the PDF reader.
 Read src/ for the code; the header comments in src/_header.py are kept.
 """
 
@@ -112,7 +112,7 @@ def _pack(modules: list[str]) -> str:
     return f"exec(zlib.decompress(base64.b85decode({data!r})).decode(), globals())"
 
 
-_PACKED_LINE = re.compile(r"exec\(zlib\.decompress\(base64\.b85decode\('([0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+)'\)\)\.decode\(\), globals\(\)\)")
+_PACKED_LINE = re.compile(r"exec\(zlib\.decompress\(base64\.b85decode\('([0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+)'\)\)\.decode\(\), ?globals\(\)\)")
 
 
 def _unpacked(target: str, content: str) -> tuple[str, str]:

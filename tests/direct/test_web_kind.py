@@ -339,6 +339,24 @@ def test_pdf_without_text_fails_closed(env, deploy_web, renders_empty):
     assert oracle.get_status() == "Active"
 
 
+def _mapped(entry: bytes, end: bytes = b"endbfchar") -> dict:
+    return {
+        3: b"<< /Type /Font /Subtype /Type1 /ToUnicode 5 0 R >>",
+        5: b"<< /Length %d >>\nstream\n%s %s\nendstream" % (len(entry) + 1 + len(end), entry, end),
+    }
+
+
+def _pdf_stream_index(head: bytes, body: bytes) -> bytes:
+    """A PDF whose catalog sits in an object stream."""
+    out = b"%PDF-1.5\n"
+    pack = len(out)
+    out += b"5 0 obj\n<< /Type /ObjStm %s /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (head, len(body), body)
+    at = len(out)
+    rows = b"".join(k.to_bytes(1, "big") + a.to_bytes(3, "big") + b"\0" for k, a in ((2, 5), (1, pack), (1, at)))
+    index = b"<< /Type /XRef /Size 7 /W [1 3 1] /Index [1 1 5 2] /Root 1 0 R /Length 15 >>"
+    return out + b"6 0 obj\n%s\nstream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF" % (index, rows, at)
+
+
 @pytest.fixture(scope="module")
 def pdf_text():
     names = {"re": re, "zlib": zlib}
@@ -364,6 +382,22 @@ def test_pdf_ignores_what_no_page_shows(pdf_text):
     stray = b"% (Result: Yes) Tj\n10 0 obj\n<< /Type /Page /Contents 98 0 R >>\nendobj\n"
     objects = {98: b"<< /Length 30 >>\nstream\n" + _says("Yes")[:30].ljust(30) + b"\nendstream"}
     assert pdf_text(_pdf(_says("Result: No") + b" % (Yes) Tj", extra=stray, objects=objects)) == "Result: No"
+
+
+def test_pdf_skips_an_image_by_its_size(pdf_text):
+    raw = b"BI /W 4 /H 2 /BPC 8 /CS /G ID ab EI (d EI "
+    packed = b"BI /W 4 /H 2 /BPC 8 /CS /G /F /Fl ID " + zlib.compress(b"ab EI (d") + b" EI "
+    mask = b"BI /W 9 /H 2 /IM true ID abcd EI "
+    for image in (raw, packed, mask):
+        assert pdf_text(_pdf(_says("Before") + b" " + image + _says("Real"))).split() == ["Before", "Real"]
+
+
+def test_pdf_standard_encoding(pdf_text):
+    for encoding in (b"", b"/Encoding /StandardEncoding"):
+        font = {3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica %s >>" % encoding}
+        assert pdf_text(_pdf(b"BT /F1 12 Tf (pro\\256t: 5\\2616) Tj ET", objects=font)) == "profit: 5\u20136"
+    font = {3: b"<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>"}
+    assert pdf_text(_pdf(_says("5\u20136 \u00ae"), objects=font)) == "5\u20136 \u00ae"
 
 
 def test_pdf_never_drops_an_unknown_character(pdf_text):
@@ -392,6 +426,12 @@ def test_pdf_never_drops_an_unknown_character(pdf_text):
     "nested lists": lambda: _pdf(b"[" * 100_000),
     "an open string": lambda: _pdf(b"BT /F1 12 Tf (" * 100_000),
     "open inline images": lambda: _pdf(b"BI \nID " * 200_000),
+    "an object stream with a false count": lambda: _pdf_stream_index(b"/N 999999999999 /First 0", b""),
+    "a character map that grows text": lambda: _pdf(_says("A" * 20_000), objects=_mapped(b"<41> <" + b"0041" * 10_000 + b">")),
+    "a character map with long ranges": lambda: _pdf(_says("A"), objects=_mapped(b"<0000> <4e20> <" + b"0041" * 10_000 + b">", b"endbfrange")),
+    "a short text with too many spaces": lambda: _pdf(b"BT /F1 12 Tf [" + b"(x) -201 " * 200_002 + b"] TJ ET"),
+    "an image that ends early": lambda: _pdf(_says("Before") + b" BI /W 400 /H 1 /BPC 8 /CS /G ID abcd EI " + _says("Real")),
+    "an image with another filter": lambda: _pdf(_says("Before") + b" BI /W 4 /H 1 /F /DCT ID abcd EI " + _says("Real")),
     "a huge character map": lambda: _pdf(_says("a"), objects={
         3: b"<< /Type /Font /Subtype /Type1 /ToUnicode 5 0 R >>",
         5: b"<< /Length 59 >>\nstream\n1 beginbfrange <00000000> <7fffffff> <0041> endbfrange      \nendstream",
@@ -402,6 +442,19 @@ def test_pdf_that_cannot_be_read_in_full_is_refused(pdf_text, name, pdf):
     with pytest.raises(Exception):
         pdf_text(data)
     assert time.monotonic() - start < 10
+
+
+def test_build_check_reads_the_packed_code_whatever_packed_it():
+    sys.path.insert(0, str(Path(__file__).parents[2] / "intelligent-contracts"))
+    import build
+
+    target = "IntelligentOracleWeb.py"
+    good = (build.DIST / target).read_text(encoding="utf-8")
+    packed = re.search(r"b85decode\('([^']+)'\)", good)[1]
+    again = base64.b85encode(zlib.compress(zlib.decompress(base64.b85decode(packed)), 1)).decode()
+    assert again != packed
+    assert "_pdf_text" in build._unpacked(target, good)[1]
+    assert build._unpacked(target, good.replace(packed, again)) == build._unpacked(target, good)
 
 
 def test_build_check_sees_code_hidden_in_the_packed_form():
