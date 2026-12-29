@@ -350,12 +350,12 @@ class _Pdf:
 
     # -- pages --
 
-    def draw(self, src: bytes, res, out: list, depth: int = 0) -> bool:
+    def draw(self, src: bytes, res, out: list, depth: int = 0, font=None, mode=0) -> bool:
         """Adds the text that a page or a form draws; True when it also draws an image."""
         if depth > 8:
             raise ValueError("nested too deep")
         res, at, args = self.get(res) or {}, 0, []
-        font, mode, saved, line, y, image = None, 0, [], 0.0, None, False
+        saved, line, y, image = [], 0.0, None, False
 
         def show(raw):
             if font is None or not isinstance(raw, bytes):
@@ -436,7 +436,7 @@ class _Pdf:
                     self.layer(head["OC"])
                 if head.get("Subtype") == "Form":
                     out.append("\n")
-                    image = self.draw(self.stream(ref), head.get("Resources", res), out, depth + 1) or image
+                    image = self.draw(self.stream(ref), head.get("Resources", res), out, depth + 1, font, mode) or image
                     out.append("\n")
                     y = None
                 else:
@@ -512,7 +512,7 @@ class _Pdf:
         out, seen, todo = [], set(), [(root["Pages"], None)]
         while todo:
             ref, res = todo.pop()
-            if int(ref) in seen or len(out) > _PDF_MAX_PAGES:
+            if int(ref) in seen:
                 raise ValueError("bad page tree")
             seen.add(int(ref))
             node = self.get(ref)
@@ -520,6 +520,8 @@ class _Pdf:
             if "Kids" in node:
                 todo += [(k, res) for k in reversed(self.get(node["Kids"]))]
             elif node.get("Type") == "Page":
+                if len(out) == _PDF_MAX_PAGES:
+                    raise ValueError("over the limit: pages")
                 out.append(self.page(node, res))
             else:
                 raise ValueError("bad page tree")
@@ -531,7 +533,7 @@ class _Pdf:
 def _pdf_text(data: bytes) -> str:
     """The text of a PDF, page by page. Raises when any of it cannot be read."""
     text = "\n".join(_Pdf(data).pages())
-    text = re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t]+", " ", text)).strip()
+    text = "\n".join(line for line in (" ".join(x.split()) for x in text.split("\n")) if line)
     if len(text) > _PDF_MAX_TEXT:
         raise ValueError("over the limit: text")
     if text.count("\ufffd") * 50 > len(text):

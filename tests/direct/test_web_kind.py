@@ -378,6 +378,25 @@ def test_pdf_reads_text_inside_a_form(pdf_text):
     assert pdf_text(_pdf(_says("Result:") + b" /X1 Do", form=_says("No"))).split() == ["Result:", "No"]
 
 
+def test_pdf_form_starts_with_the_font_of_the_page(pdf_text):
+    assert pdf_text(_pdf(b"BT /F1 12 Tf ET /X1 Do", form=b"BT (No) Tj ET")) == "No"
+    with pytest.raises(ValueError, match="invisible"):
+        pdf_text(_pdf(b"/F1 12 Tf 3 Tr /X1 Do", form=b"BT (Yes) Tj ET"))
+
+
+def test_pdf_page_limit(pdf_text):
+    assert pdf_text(_pdf(*[_says("x")] * 1000)).count("x") == 1000
+    with pytest.raises(ValueError, match="pages"):
+        pdf_text(_pdf(*[_says("x")] * 1001))
+
+
+def test_pdf_long_runs_of_other_spaces_are_quick(pdf_text):
+    font = {3: b"<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>"}
+    start = time.monotonic()
+    assert pdf_text(_pdf(_says("a" + "\u00a0" * 300_000 + "b"), objects=font)) == "a b"
+    assert time.monotonic() - start < 5
+
+
 def test_pdf_ignores_what_no_page_shows(pdf_text):
     stray = b"% (Result: Yes) Tj\n10 0 obj\n<< /Type /Page /Contents 98 0 R >>\nendobj\n"
     objects = {98: b"<< /Length 30 >>\nstream\n" + _says("Yes")[:30].ljust(30) + b"\nendstream"}
