@@ -170,7 +170,9 @@ through it), `resolve_policy`, `resolvers`, `grace_seconds`, `allow_admin_void`,
 
 ## Kind `web`
 
-Resolves from web pages rendered as text (`gl.nondet.web.render`, 10 s wait).
+Resolves from web pages rendered as text (`gl.nondet.web.render`, 10 s wait). A page that renders empty is
+downloaded with `gl.nondet.web.get`: if it is a PDF, its text is used. Scanned PDFs have no text and fail with
+`[EXTERNAL]`.
 
 Extra constructor parameters (positional order of the first eight matches v1):
 
