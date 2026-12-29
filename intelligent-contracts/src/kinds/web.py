@@ -184,6 +184,26 @@ def _error_text_of(failure: dict) -> str:
     return str(failure.get("reasoning") or "")
 
 
+def _pdf_page(url: str) -> str:
+    """The text of a PDF. Only asked for a page that rendered empty, which is how a PDF renders."""
+    try:
+        resp = gl.nondet.web.get(url)
+    except gl.vm.UserError:
+        raise
+    except Exception:
+        _fail(ERROR_TRANSIENT, "the source page rendered empty")
+    body = resp.body or b""
+    if int(resp.status) != 200 or body[:5] != b"%PDF-":
+        _fail(ERROR_TRANSIENT, "the source page rendered empty")
+    try:
+        text = _pdf_text(body)
+    except Exception:
+        text = ""
+    if not text.strip():
+        _fail(ERROR_EXTERNAL, "the PDF has no readable text")
+    return text
+
+
 def _evaluate_web_source(source_url: str, market_json: str, now_iso: str, outcomes: list) -> dict:
     try:
         page = gl.nondet.web.render(source_url, mode="text", wait_after_loaded="10s")
@@ -192,7 +212,7 @@ def _evaluate_web_source(source_url: str, market_json: str, now_iso: str, outcom
     except Exception:
         _fail(ERROR_TRANSIENT, "could not render the source page")
     if not str(page or "").strip():
-        _fail(ERROR_TRANSIENT, "the source page rendered empty")
+        page = _pdf_page(source_url)
 
     prompt = f"""You are a validator resolving a prediction market from one web page.
 {_GUARD}

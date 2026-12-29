@@ -19,12 +19,16 @@ payload, and add_kind sends a whole kind. Harder: GenVM gives one transaction 30
 for the messages it emits, and create_oracle emits a deploy message carrying the kind's code
 plus the market's kwargs (measured 2026-12-04 with gen_call). The commented kinds were
 ~36 KB and could not be created at all; minified (~27 KB) a market's kwargs get ~2.5 KB.
+The web kind also stores its pure helpers compressed (PACKED below): ~25 KB with the PDF reader.
 Read src/ for the code; the header comments in src/_header.py are kept.
 """
 
 from __future__ import annotations
 
+import base64
+import re
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -43,9 +47,15 @@ ORACLE_COMMON = COMMON + [
 
 # dist file -> (kind name or None, modules in order)
 TARGETS: dict[str, list[str]] = {
-    "IntelligentOracleWeb.py": ORACLE_COMMON + ["kinds/web.py"],
+    "IntelligentOracleWeb.py": ORACLE_COMMON + ["common/pdf.py", "kinds/web.py"],
     "IntelligentOracleTweetProxy.py": ORACLE_COMMON + ["kinds/tweet_proxy.py"],
     "IntelligentOracleFactory.py": COMMON + ["factory.py"],
+}
+
+# Pure helpers (no storage, no contract class) stored compressed, so that the web kind keeps room
+# for a market's kwargs with the PDF reader inside. Read them in src/; --check compares the text.
+PACKED: dict[str, list[str]] = {
+    "IntelligentOracleWeb.py": COMMON + ["common/pdf.py"],
 }
 
 # kind name -> dist file. Read by tests and scripts/deploy.ts (keep in sync).
@@ -75,16 +85,16 @@ def _header_comments() -> str:
     return "\n".join(lines).rstrip("\n")
 
 
-def _minify(code: str) -> str:
+def _minify(code: str, pack: bool = False) -> str:
     try:
         import python_minifier
     except ImportError:
         raise SystemExit("python-minifier is required: pip install -r tests/requirements.txt")
     return python_minifier.minify(
         code,
-        remove_annotations=False,  # storage fields and the ABI are declared by annotation
+        remove_annotations=pack,  # storage fields and the ABI are declared by annotation
         rename_globals=False,  # names other code, tests and the schema refer to
-        rename_locals=False,  # keeps self (the GenVM linter needs it) and stable output
+        rename_locals=pack,  # keeps self (the GenVM linter needs it) and stable output
         hoist_literals=False,
         remove_literal_statements=True,  # docstrings
         combine_imports=False,
@@ -96,10 +106,29 @@ def _minify(code: str) -> str:
     )
 
 
+def _pack(modules: list[str]) -> str:
+    code = _minify("\n\n\n".join(_module_body(rel) for rel in modules), pack=True)
+    data = base64.b85encode(zlib.compress(code.encode("utf-8"), 9)).decode("ascii")
+    return f"exec(zlib.decompress(base64.b85decode({data!r})).decode(), globals())"
+
+
+def _unpacked(content: str) -> str:
+    """The same text whatever zlib version compressed it."""
+    return re.sub(
+        r"base64\.b85decode\((['\"])(.*?)\1\)",
+        lambda m: zlib.decompress(base64.b85decode(m[2])).decode("utf-8"),
+        content,
+    )
+
+
 def render(target: str) -> str:
     parts = [(SRC / "_header.py").read_text(encoding="utf-8").strip("\n")]
+    packed = PACKED.get(target, [])
+    if packed:
+        parts.append(_pack(packed))
     for rel in TARGETS[target]:
-        parts.append(_module_body(rel))
+        if rel not in packed:
+            parts.append(_module_body(rel))
     return _header_comments() + "\n\n" + _minify("\n\n\n".join(parts)).strip("\n") + "\n"
 
 
@@ -111,7 +140,7 @@ def main(argv: list[str]) -> int:
         content = render(target)
         path = DIST / target
         if check:
-            if not path.exists() or path.read_text(encoding="utf-8") != content:
+            if not path.exists() or _unpacked(path.read_text(encoding="utf-8")) != _unpacked(content):
                 stale.append(target)
         else:
             path.write_text(content, encoding="utf-8")

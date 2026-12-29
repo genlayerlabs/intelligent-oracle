@@ -272,3 +272,46 @@ def test_multi_outcome_market_resolves_to_the_canonical_outcome(env, deploy_web)
     assert oracle.get_outcome() == "Team C"
     assert oracle.get_outcome_code() == 3
     assert oracle.get_dict()["potential_outcomes"] == outcomes
+
+
+def _pdf(text: str) -> bytes:
+    import zlib
+
+    stream = zlib.compress(b"BT /F1 12 Tf 72 700 Td (" + text.encode("cp1252") + b") Tj ET")
+    return (
+        b"%PDF-1.4\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> /Contents 3 0 R >>\nendobj\n"
+        b"2 0 obj\n<< /Type /Font /Subtype /Type1 >>\nendobj\n"
+        b"3 0 obj\n<< /Filter /FlateDecode /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream\nendobj\n"
+    )
+
+
+@pytest.fixture
+def renders_empty(monkeypatch):
+    """A browser shows a PDF as an empty page; the mock would return the file's bytes as text."""
+    from gltest.direct import wasi_mock
+
+    original = wasi_mock._handle_web_render
+    monkeypatch.setattr(wasi_mock, "_handle_web_render", lambda vm, data: _blank(original(vm, data)))
+
+
+def _blank(reply):
+    if isinstance(reply, dict) and "text" in reply.get("ok", {}):
+        return {"ok": {"text": ""}}
+    return reply
+
+
+def test_pdf_is_downloaded_and_read(env, deploy_web, renders_empty):
+    oracle = deploy_web()
+    env.vm.mock_web(STATUS_URL, {"status": 200, "body": _pdf("The release has shipped \\(final\\).")})
+    mock_verdict(env.vm, PER_SOURCE, "Yes")
+    oracle.resolve_with_attempt("", "a1")
+    assert oracle.get_status() == "Resolved"
+    assert "The release has shipped (final)." in env.prompts[0]
+
+
+def test_pdf_without_text_fails_closed(env, deploy_web, renders_empty):
+    oracle = deploy_web()
+    env.vm.mock_web(STATUS_URL, {"status": 200, "body": b"%PDF-1.4\nscanned"})
+    with env.vm.expect_revert("no source could be read"):
+        oracle.resolve_with_attempt("", "a1")
+    assert oracle.get_status() == "Active"

@@ -6,106 +6,17 @@
 # Runner: py-genlayer kzybg95x… is the Python runner shipped in GenVM v0.6.0-rc17, the
 # GenVM that GenLayer node v0.6.1 runs on Bradbury Phase 3 and Clarke.
 
+import base64
 import json
 import re
+import zlib
 from dataclasses import dataclass
 from datetime import datetime,timedelta,timezone
 from urllib.parse import quote,urlparse
 import genlayer as gl
 from genlayer.storage import DynArray,TreeMap
 from genlayer.types import Address,u32,u64
-ERROR_EXPECTED='[EXPECTED]'
-ERROR_EXTERNAL='[EXTERNAL]'
-ERROR_TRANSIENT='[TRANSIENT]'
-ERROR_LLM='[LLM_ERROR]'
-def _fail(tag:str,message:str):raise gl.vm.UserError(f"{tag} {message}")
-def _error_text(err)->str:
-	data=getattr(err,'data',None)
-	if isinstance(data,str):return data
-	message=getattr(err,'message',None)
-	if isinstance(message,str):return message
-	return str(err)
-def _is_retryable_source_error(err)->bool:text=_error_text(err);return text.startswith(ERROR_TRANSIENT)or text.startswith(ERROR_EXTERNAL)
-OUTCOME_UNDETERMINED='UNDETERMINED'
-OUTCOME_ERROR='ERROR'
-_RESERVED_OUTCOMES=OUTCOME_UNDETERMINED,OUTCOME_ERROR
-def _normalize_domain(value:str)->str:
-	raw=str(value or'').strip().lower()
-	if not raw:return''
-	candidate=raw if re.match('^[a-z][a-z0-9+\\-.]*://',raw)else f"https://{raw}";parsed=urlparse(candidate);host=parsed.netloc or parsed.path.split('/')[0];host=host.split('@')[-1].split(':')[0].rstrip('.')
-	if host.startswith('www.'):host=host[4:]
-	return host
-def _domain_allowed(url:str,allowed_domains:list)->bool:
-	host=_normalize_domain(url)
-	if not host:return False
-	for domain in allowed_domains:
-		if host==domain or host.endswith('.'+domain):return True
-	return False
-def _is_http_url(url:str)->bool:parsed=urlparse(str(url or'').strip());return parsed.scheme in('http','https')and bool(parsed.netloc)
-def _normalize_outcome(raw,potential_outcomes)->str:
-	decided=str(raw if raw is not None else'').strip().strip('"').strip()
-	if not decided:return''
-	upper=decided.upper()
-	if upper in _RESERVED_OUTCOMES:return upper
-	for outcome in potential_outcomes:
-		canonical=str(outcome).strip()
-		if decided.lower()==canonical.lower():return canonical
-	return OUTCOME_ERROR
-def _parse_json_dict(value)->dict:
-	if isinstance(value,dict):return value
-	text=str(value or'');first=text.find('{');last=text.rfind('}')
-	if first==-1 or last<=first:return{}
-	text=re.sub(',(\\s*[}\\]])','\\1',text[first:last+1])
-	try:parsed=json.loads(text)
-	except Exception:return{}
-	return parsed if isinstance(parsed,dict)else{}
-def _data_json(value)->str:return json.dumps(value,ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e')
-def _fence_untrusted(text:str)->str:return str(text or'').replace('<','[lt]').replace('>','[gt]')
-def _clip(text,limit:int)->str:value=str(text if text is not None else'');return value if len(value)<=limit else value[:limit]
-def _parse_when(value:str)->datetime:
-	text=str(value or'').strip()
-	if not text:raise ValueError('empty date')
-	parsed=datetime.fromisoformat(text.replace('Z','+00:00'))
-	if parsed.tzinfo is None:parsed=parsed.replace(tzinfo=timezone.utc)
-	return parsed.astimezone(timezone.utc)
-def _tx_now()->datetime:return _parse_when(gl.message.datetime)
-def _iso(value:datetime)->str:return value.astimezone(timezone.utc).isoformat().replace('+00:00','Z')
-def _as_address(value)->Address:
-	if isinstance(value,Address):return value
-	return Address(str(value).strip())
-MODE_NOT_BEFORE_DATE='not_before_date'
-MODE_EVENT_BEFORE_DEADLINE='event_before_deadline'
-_RESOLUTION_MODES=MODE_NOT_BEFORE_DATE,MODE_EVENT_BEFORE_DEADLINE
-POLICY_OWNER='owner'
-POLICY_ALLOWLIST='allowlist'
-POLICY_ANYONE='anyone'
-POLICY_ANYONE_AFTER_GRACE='anyone_after_grace'
-_RESOLVE_POLICIES=POLICY_OWNER,POLICY_ALLOWLIST,POLICY_ANYONE,POLICY_ANYONE_AFTER_GRACE
-MAX_OUTCOMES=64
-MAX_RULES=50
-MAX_RESOLVERS=50
-MAX_TEXT=4000
-MAX_ID=200
-MAX_SECONDS=10*365*24*3600
-def _require(condition,message:str)->None:
-	if not condition:_fail(ERROR_EXPECTED,message)
-def _as_seconds(value,name:str)->int:_require(isinstance(value,int)and not isinstance(value,bool),f"{name} must be an integer.");_require(0<=value<=MAX_SECONDS,f"{name} is out of range.");return int(value)
-def _validate_common_params(p:dict)->dict:
-	market_id=str(p.get('prediction_market_id')or'').strip();title=str(p.get('title')or'').strip();description=str(p.get('description')or'').strip();_require(market_id and title and description,'Missing required fields.');_require(len(market_id)<=MAX_ID,'prediction_market_id is too long.');_require(len(title)<=MAX_TEXT and len(description)<=MAX_TEXT,'title or description is too long.');raw_outcomes=p.get('potential_outcomes')or[];_require(isinstance(raw_outcomes,list),'potential_outcomes must be a list.');outcomes=[str(o).strip()for o in raw_outcomes];_require(len(outcomes)>=2,'At least two potential outcomes are required.');_require(len(outcomes)<=MAX_OUTCOMES,'Too many potential outcomes.');_require(all(outcomes),'Potential outcomes must not be empty.');_require(len(set(o.lower()for o in outcomes))==len(outcomes),'Potential outcomes must be unique.');_require(not any(o.upper()in _RESERVED_OUTCOMES for o in outcomes),'UNDETERMINED and ERROR are reserved and cannot be outcomes.');raw_rules=p.get('rules')or[];_require(isinstance(raw_rules,list),'rules must be a list.');rules=[str(r).strip()for r in raw_rules if str(r).strip()];_require(len(rules)>=1,'At least one rule is required.');_require(len(rules)<=MAX_RULES,'Too many rules.');_require(all(len(r)<=MAX_TEXT for r in rules),'A rule is too long.');resolution_date=str(p.get('resolution_date')or'').strip();_require(resolution_date,'Missing required fields.')
-	try:_parse_when(resolution_date)
-	except Exception:_fail(ERROR_EXPECTED,'resolution_date must be an ISO date or datetime.')
-	resolution_mode=str(p.get('resolution_mode')or MODE_NOT_BEFORE_DATE);_require(resolution_mode in _RESOLUTION_MODES,'Unsupported resolution mode.');no_event_outcome=str(p.get('no_event_outcome')or'').strip()
-	if no_event_outcome:matches=[o for o in outcomes if o.lower()==no_event_outcome.lower()];_require(matches,'no_event_outcome must be one of the potential outcomes.');no_event_outcome=matches[0]
-	policy=str(p.get('resolve_policy')or POLICY_OWNER);_require(policy in _RESOLVE_POLICIES,'Unsupported resolve policy.');raw_resolvers=p.get('resolvers')or[];_require(isinstance(raw_resolvers,list),'resolvers must be a list.');_require(len(raw_resolvers)<=MAX_RESOLVERS,'Too many resolvers.');resolvers=[]
-	for item in raw_resolvers:
-		try:resolvers.append(_as_address(item))
-		except Exception:_fail(ERROR_EXPECTED,'resolvers must be addresses.')
-	if policy==POLICY_ALLOWLIST:_require(len(resolvers)>0,'allowlist policy requires at least one resolver.')
-	grace_seconds=_as_seconds(p.get('grace_seconds',0),'grace_seconds')
-	if policy==POLICY_ANYONE_AFTER_GRACE:_require(grace_seconds>0,'anyone_after_grace policy requires grace_seconds > 0.')
-	allow_admin_void=p.get('allow_admin_void',False);_require(isinstance(allow_admin_void,bool),'allow_admin_void must be a boolean.');void_delay_seconds=_as_seconds(p.get('void_delay_seconds',0),'void_delay_seconds')
-	if allow_admin_void:_require(void_delay_seconds>0,'allow_admin_void requires void_delay_seconds > 0.')
-	refund_after_seconds=_as_seconds(p.get('refund_after_seconds',0),'refund_after_seconds');return{'prediction_market_id':market_id,'title':title,'description':description,'potential_outcomes':outcomes,'rules':rules,'resolution_date':resolution_date,'resolution_mode':resolution_mode,'no_event_outcome':no_event_outcome,'resolve_policy':policy,'resolvers':resolvers,'grace_seconds':grace_seconds,'allow_admin_void':allow_admin_void,'void_delay_seconds':void_delay_seconds,'refund_after_seconds':refund_after_seconds}
+exec(zlib.decompress(base64.b85decode('c-oa(dvn@I693!&6xvknjbsJ_PMo`yt>gp<8wZ1farPl}DglG7T_LfOh~qf^?$<q|#|ZG=UaHp2v!B22=^3px9*@SZ^~<%@nOI$e*m=_-hgLQ>vBpDlz~@A>n465v;Z5HfPGGWV7qf%G6^z4Qm-k_O!Ip}<^!z|gy*s*MN#flxO^-c4Vai?5__Au;CM>q%IEvNft0!3XtUP7wo?mH#0K;iFWnWVjnwoxiU>eXkZ5wwi_0lv}O-dGC>Jd7OLZ%%a_)Eo4{4hzqaL&{=O;Xqvvvd=OO8fAjBX7*Oy|A}a+1oih$XW?*&gAnG7e?bpZx%2&i8k?^37Lhsrm?NTX-33s0GBvT9{luP-LkM2#rx)SmuQEh+ev41Wx2P*t_5RP{UQ2O?vY{*-)j*5Lk``sbz_Y`TU|GszcKa^qm|u4)i8=zUf_RY?jl-weyD!&f(=8Lv<)-~?<!GDhz7F9{#w-<LG-|4RaiERQl*_)laRxMuF+OtIA)ENm(K51@*mr)e{=9pv;I?UI;}UHBmMPjLfaY(05r>2_i4ILVCbp+{OYu0Y~o<;#R*fp+No)D8X-%AXbvJMoyOWr?;FWF@Kcq%CYs%JV2PQJ{2NB<Ehq2ld_f}?Vv`0D5?6dc9v&WG0$gg^Z*`|YgDI>dY~p$Ws=QD^G@7-usYHNx*Nm{VG?1CYt>=NthX+eg2Fw&HTf~4Cm(Tzsa<s5;k;&O0wRVBpNxWf&sDfsWTQsH%%((!dR$)zaCUmN<lz}_HXDbFmsRU^d%6}4~dEr8tMNy!dnJcty<V2fv9<7)fdk=ISr7TQ+FUUtT3n6=$=h(oXgc}AUR6!WX@XGx4svO!eBqFU1j^C`;1roVIcOyZ{5@_}=uG$q6E#Kinb|tO?E*abnz+%?i%^rIqi<{m3J&8hh;m=b!uy}Jfso^p?s|l;Mh07o^%*N6W7b<yzUKe_?=sst_?ifbBg}CXS8J&#G(=(ERXiPRUl~8p$O^)p6>C|yF@bGlnBGj}ydbiecfC!{K-7-*Q(9~Nbm=F)x*Ew6Kip78YD3mB?qFPE-6H91<euY&ckRX|JTjXZQwsKyJ&1#*93ChA`6EoLK=Du%mXlsp_tpg9}k~1#zrrCTmC(`iyVwjN(oJ$6RxSKGIH%SVSi<!D$idMyeEEX!{?I3lwY1?-=CJ4_1fCg@+fxq&BX4~M6Q{gO57OWwDcR^mn8!if12o^qrVCR|8wDq<lW9Q+X{hfR)=V5*hf5tW92qtW`P9GI8Kbi)hfUVSDvBolvR(=vKF^W^QU26OrXk2SH^=6Z3dB#k?`Qb7`g-{vHmc@E8WgyLOFxP;9(#ka2@REE+tuEnure7hAJd^<?D-P8}c9J)8p^M`=+JX`9y~wLk>M40P(~*M08C@@Ny~QF1rlr-*{lRKdQ>-jRFiWK~8ls{oQtjc@sB5{y(Zp?Az0ufmyXM3)2sqB2F%XZr+)HAa^%*LLVxeVr2XKHJgnfa$RV-)TBJe{d&i~QicG4dWUEF?S?BhjWrhIrk8uUBAx}%?m7L*myL&##151NC)=;uNI25LlpUIl)VmXpI@M<|&WK1L`?W!N=)P<y!NW3y8%alK{AV)rfvC*+cUwp_li50cB0&}|85g*<(c+2NJ>OIZuOd&~Rd+W~Y=nxZ54j*Ec_6k^8PW>fU~UE?@w-dLT{uzO>)nn!Qmog5v%g&&yWh>6*s8$V|1JPH>+CdaZQE~2uS(?#KIRSNcELjl2r;f_2Xh91CP&ro<;Fswk)4^w_hBe%)~9@`p)G90NqD=Wx_%8V&q2!~+G?pWM-rIj?BXNGxZNGg{*A@Jd(R3bdQLkP%MMIr-2McE88`iNl{j?@(#dl1atDpA*H42x&4bpz^jm8@fiCj{8UU3u{zEOq?_(JD#pv?p&!{WM_PE6(K=3zp1b7-?>=D-^U8v{H}%J*VW#Prz7rN;bVvmOcv>36z877EIBWCalu$(!G+Sb<!wOf+)P(+1$%EBfL0c96Xl>sZb8jZApi1ngb&@-A?I(>e|j;XbdREsz&$hD#4)O8suRbb~R;Ty<}p&G;pd)nc92fm=ZGuZ6N6?=|fc3R7%0Zi&<gZ9mANJ4e}_ZWCHrGAW7^YRoM+m2zFC)y~~j+g<$}S@sn?dZ30FtO1eTpQ-ktONcA#Zpt%YCKjEN}i6S=;S}lsvy;Z0pv7(hb9R~%^37Ng%`uqjJh{JO)%#@K0ag}2s-UNT?{;S;meBmCCw_o)571k%!xh)K|0Rt@w16brBA4KkpPH$&U=c!ooI2Ulo$udlM{1oD~K`FCfCkM)foD{&AQLy3BDk`8C62rw`B?D0w%azH+zN&a{a^IFfPQm?~5wFX5<mXixvKzjj!YW#D6_kC4yQIx9zX(-I0ze&<*6Vc?Lp`jNWECXa;P(rOZ5X+t*2sXjWjb-+&_{-CO2}4TxGqV^8POfmg-sAaaKfbb?1c=_F-CBq$2W#;1ASrcItu*xBe#!SLP&P$mUfW}jy-nyf&w5lWZE~XjN-qFxPB3F`QklMSBZ#z9uavxB1c6|1b1B;wj-{vW7MOMH&z7ZWy6EK1NT6=d>v!u{(oV#DytyFlKjo2YZ%+5m|juiQhVQ|WqFv{FOMcT3My$LW5}sr8*<T;*_u~}`5>W9uxNE?N35L^u$1qbi?&mI?#Ni-puAU_T)vOF|G9Et;guh{Um_@2sJNc)1;WRy_S)Gc;Q?1LFGS~l+Ghk@4n=<8JytETXIz-$W2y6}!W}a2Le*Uog}yiYM2XpQ6D~6ARfO3)lUIjN`zt-&%8DMM_h_YZ)6e(SDnvK4GmPl%ot#Sa3%Zjg_2F)!A$o^yrwd)iKhZC@ai(AInvv)q_c}rU^ny9`o9q>2y;zDjV|)(5s`wo5;~rFA_?m*T-ND$78Gq>UfrdIG>W8x*rqhL{!k?NpohCJG;BPeheL9_~jiV2m`ay>#q($bfrqlStbQ*q#0muttkw)k_1-duL^`J}JM#nyO=nNmycrKS-O11LYaYh75!nYk<@|Ps$#dDl`Jz(KodXJI_+0+j|$l{HGX;(WP!a;!fNvq*q;nHq78Zf*RZyx93Noz)srC>#~<yfAa+gV2+Iw$~a1irlh+};J_f}_D)T`n6>hHc|p;LjQhm|Lweg@N{<PuW-76z+BWpT>7(Ig)SVkNQAESjDta-VVy^7+^8(AQc)|;bD@4l8@iY5|A}}xdq`yv)^yhRVmknfn+Ln>-k{m(rjoY<Z@~mwzy7}b&joH<nP%Uw*XG{I7sj!rZ%a#q0nOuPUDN3W%p`t9FPQl&cqbAvnak!O^_l5D0-V9Rbj0|)wV5mwH$rK0f9#cqV=PC&%6cwgFSNX+Ew3^8cfs>oj=%S{WpB$M{FJuio3G6Q~Be7BCOgmaNcfbZgoz(M)9oxsO?~U40w=UsWBU&jk;(s3Ok4p8Q_cOfdExUC@{bW=lp$U+p<}VVVU^?TiomjO4n+*SqUr9ONdn}1c5<Wgq8yy47}BB;VJj}>@kJ&6JOcx*;n<RV{pL$DtU`+(q+B%u0CUg68|oYV*W%Yc~};4#_s%Zww&L4F%Nh!pXd>KSq3(TXosF_+uP4T#fO^q9$l2T;Q-V0wm>;;y#th6a5Md15(wNCBJl2B8R!N5__yT1Hsr6o3wg`t^rusNr0z+S5BhXq6!KC?$Q%skyjP6Z-kqGhIT7IvptulQ%h!LQ0g$S-Q2#FKJtIFhkG_&0c`<V#h+S}E-FjckQUzeEqy?Ga3e{tP0v1C;QuiuKzzE2tU*mkPkW~4?-{*-RA@-?+m;o&jKW*`(gVi3s{v+nvRnUv@DZ_FS-G)BGOHMBkKz+OI7{`i8QIp3tYhs4#h<Ity>oTacB92hBTvpsK1ij*)d6s!j@E%T0+A)^Jm#dbNKSgzlPZ<T|=j+z-$uYrmlE1=oz;}7t<Dug6sDYf+(K|KMp=9RY5v@EJrJM&>Kof2j`S+m4?-8J(li6r~AH#xNpzQ6v`0CaLu4ChAMxfxBk!gtLjCnK0X3Co>HfPwx#xieA!=lBvkj#HKa<Wmf4=%6>{;77e{!izrMc+JsZ-6_p6tNO1LgfLt0@KrfY5zDrIpN16_8We(@b575b1#j#ZhYa2XFu+Tz`IKf9wCPZ6Kvo~=LZbIpxXZd7`#4%2(uxW-~<s#&aMM68V*l%lO@EPs`C0_I&FN%Eij-te0XP6JDN^4?Fh(d-_KC7pUisCt1p3+a|E%g);}QV_{Ii@AJ!%Y|LlZuea1gMeTR8iX$vv9OxlO7fr-87I#9WMS0~fy5f(F(6?Wl2Ya%L|Ol>s(EkCR{C@+lc<eHH&6Cdvrevf-Hbu@JwfuNe=9IwReiw4_!K751(F(bVwOz~dKkLVeB|DJzz)}Bv$)xhk)I;cexp6q};Bsk#kJ*OwvOk8-b8$|a&?PV2HkK-6Gfd|>Qqpl{0o5&Ac;9fnHbR@EWvWXx44muPH4;XLJr{_HV^EjEvWhek&#MquZ)N-WQ5~&)q7c#euPikN6K;+h2BAK#)FF1CjZ)AEWzsg>zH!4nQ)T%6hQ(1m)NMV+6Stzb4PFU?!qF6nT&ugSfj#Tj&`{S{;&FQUEN<$O^W6L1I?_@Beoz<a+%(IHL>D`N)-Z|i^Yzr7N+muKu=fhk142C`%_N}N~(CCO;1a89LE5I4xo)uQ0;(xl3P69~s2)5VP9^_1^N+VL<%o7!{mFYBfAh<(O#PO_HovgvAB4&hepEa#`5c)5VPM;h')).decode(),globals())
 def _validator_agrees_with_leader_error(leader_error,leader_fn)->bool:
 	if not isinstance(leader_error,gl.vm.UserError):return False
 	leader_msg=_error_text(leader_error)
@@ -272,11 +183,21 @@ class IntelligentOracle(OracleBase,gl.contract.Contract):
 			result=gl.vm.run_nondet(evaluate_all_sources,_outcome_validator(evaluate_all_sources))
 		relevant=result.get('relevant_sources')or[v['source_url']for v in verdicts];self._apply_verdict(result,attempt_key,evidence_url,', '.join(str(s)for s in relevant),'',now)
 def _error_text_of(failure:dict)->str:return str(failure.get('reasoning')or'')
+def _pdf_page(url:str)->str:
+	try:resp=gl.nondet.web.get(url)
+	except gl.vm.UserError:raise
+	except Exception:_fail(ERROR_TRANSIENT,'the source page rendered empty')
+	body=resp.body or b''
+	if int(resp.status)!=200 or body[:5]!=b'%PDF-':_fail(ERROR_TRANSIENT,'the source page rendered empty')
+	try:text=_pdf_text(body)
+	except Exception:text=''
+	if not text.strip():_fail(ERROR_EXTERNAL,'the PDF has no readable text')
+	return text
 def _evaluate_web_source(source_url:str,market_json:str,now_iso:str,outcomes:list)->dict:
 	try:page=gl.nondet.web.render(source_url,mode='text',wait_after_loaded='10s')
 	except gl.vm.UserError:raise
 	except Exception:_fail(ERROR_TRANSIENT,'could not render the source page')
-	if not str(page or'').strip():_fail(ERROR_TRANSIENT,'the source page rendered empty')
+	if not str(page or'').strip():page=_pdf_page(source_url)
 	prompt=f'''You are a validator resolving a prediction market from one web page.
 {_GUARD}
 
