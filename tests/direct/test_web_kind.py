@@ -487,3 +487,24 @@ def test_build_check_sees_code_hidden_in_the_packed_form():
         assert line in good
         assert build._unpacked(target, good.replace(line, packed)) != build._unpacked(target, good)
         assert build._unpacked(target, good + "\n" + build._pack(["common/errors.py"])) != build._unpacked(target, good)
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.io\\@example.com/a", "https://evil.io\\.example.com/a", "https://evil.io@example.com/a",
+    "https://user:pw@example.com/a", "https://evil.io/\\@example.com", "https://evil.io#@example.com/", "https://evil.io?.example.com/",
+    "https://example.com.evil.io/", "https://[2001:db8::1]/", "https://exam ple.com/", "https://evil.io\t.example.com/",
+    "https://example.com\nevil.io/", "//example.com/a", "ftp://example.com/a", "https:/example.com/a", "https:\\\\example.com/a",
+])
+def test_addresses_that_do_not_plainly_name_the_domain_are_refused(env, deploy_web, url):
+    oracle = deploy_web(resolution_urls=[], data_source_domains=["example.com"])
+    with env.vm.expect_revert("evidence"):
+        oracle.resolve_with_attempt(url, "a1")
+
+
+@pytest.mark.parametrize("url", ["https://example.com", "HTTPS://WWW.Example.com:443/a?b=c@d#e", "http://news.example.com./a%20b"])
+def test_plain_addresses_on_the_domain_are_read(env, deploy_web, url):
+    oracle = deploy_web(resolution_urls=[], data_source_domains=["example.com"])
+    env.vm.mock_web(r"(?i)example\.com", {"status": 200, "body": "Shipped."})
+    mock_verdict(env.vm, PER_SOURCE, "Yes")
+    oracle.resolve_with_attempt(url, "a1")
+    assert oracle.get_status() == "Resolved"

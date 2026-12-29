@@ -7,34 +7,32 @@ OUTCOME_ERROR = "ERROR"
 _RESERVED_OUTCOMES = (OUTCOME_UNDETERMINED, OUTCOME_ERROR)
 
 
+# Plain host names only. No user info, backslash, space or IPv6 literal: other readers of such an
+# address, the validators' browser included, may go to a different host than the one checked here.
+_HTTP_URL = re.compile(r"(?i)https?://([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\.?(?::\d{1,5})?(?:[/?#][^\s\\\x00-\x20\x7f]*)?")
+
+
+def _url_host(url: str) -> str:
+    """The host of an http(s) URL in lower case, or "" when the address is not a plain one."""
+    match = _HTTP_URL.fullmatch(str(url or "").strip())
+    return match[1].lower() if match else ""
+
+
 def _normalize_domain(value: str) -> str:
     """Host part of a URL or bare domain, lower case, without a leading ``www.``."""
-    raw = str(value or "").strip().lower()
-    if not raw:
-        return ""
-    candidate = raw if re.match(r"^[a-z][a-z0-9+\-.]*://", raw) else f"https://{raw}"
-    parsed = urlparse(candidate)
-    host = parsed.netloc or parsed.path.split("/")[0]
-    host = host.split("@")[-1].split(":")[0].rstrip(".")
-    if host.startswith("www."):
-        host = host[4:]
-    return host
+    raw = str(value or "").strip()
+    host = _url_host(raw if "://" in raw else f"https://{raw}")
+    return host[4:] if host.startswith("www.") else host
 
 
 def _domain_allowed(url: str, allowed_domains: list) -> bool:
     """True if the URL's host is an allowed domain or a subdomain of one."""
     host = _normalize_domain(url)
-    if not host:
-        return False
-    for domain in allowed_domains:
-        if host == domain or host.endswith("." + domain):
-            return True
-    return False
+    return bool(host) and any(host == d or host.endswith("." + d) for d in allowed_domains)
 
 
 def _is_http_url(url: str) -> bool:
-    parsed = urlparse(str(url or "").strip())
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    return bool(_url_host(url))
 
 
 def _normalize_outcome(raw, potential_outcomes) -> str:
