@@ -6,8 +6,10 @@
 # Runner: py-genlayer kzybg95x… is the Python runner shipped in GenVM v0.6.0-rc17, the
 # GenVM that GenLayer node v0.6.1 runs on Bradbury Phase 3 and Clarke.
 
+import base64
 import json
 import re
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlparse

@@ -170,7 +170,12 @@ through it), `resolve_policy`, `resolvers`, `grace_seconds`, `allow_admin_void`,
 
 ## Kind `web`
 
-Resolves from web pages rendered as text (`gl.nondet.web.render`, 10 s wait).
+Resolves from web pages rendered as text (`gl.nondet.web.render`, 10 s wait). A page that renders empty is
+downloaded with `gl.nondet.web.get`: if it is a PDF, its text is used. The reader
+follows the file's own page tree and fails with `[EXTERNAL]` when any part cannot be read: a scanned page, invisible
+text, a hidden layer, a filled form, a password, a damaged file, or one over the limits (10 MB, 400,000 characters,
+1,000 pages). A single character it cannot map reads as U+FFFD. It does not detect text hidden by colour or position,
+or text inside an image on a page that also has text.
 
 Extra constructor parameters (positional order of the first eight matches v1):
 
