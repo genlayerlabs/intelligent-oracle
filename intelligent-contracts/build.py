@@ -19,7 +19,7 @@ payload, and add_kind sends a whole kind. Harder: GenVM gives one transaction 30
 for the messages it emits, and create_oracle emits a deploy message carrying the kind's code
 plus the market's kwargs (measured 2026-12-04 with gen_call). The commented kinds were
 ~36 KB and could not be created at all; minified (~27 KB) a market's kwargs get ~2.5 KB.
-The web kind also stores its pure helpers compressed (PACKED below): ~25 KB with the PDF reader.
+The web kind also stores its helpers compressed (PACKED below): ~26.5 KB with the PDF reader.
 Read src/ for the code; the header comments in src/_header.py are kept.
 """
 
@@ -47,15 +47,15 @@ ORACLE_COMMON = COMMON + [
 
 # dist file -> (kind name or None, modules in order)
 TARGETS: dict[str, list[str]] = {
-    "IntelligentOracleWeb.py": ORACLE_COMMON + ["common/pdf.py", "kinds/web.py"],
+    "IntelligentOracleWeb.py": ORACLE_COMMON + ["common/pdf.py", "common/web_source.py", "kinds/web.py"],
     "IntelligentOracleTweetProxy.py": ORACLE_COMMON + ["kinds/tweet_proxy.py"],
     "IntelligentOracleFactory.py": COMMON + ["factory.py"],
 }
 
-# Pure helpers (no storage, no contract class) stored compressed, so that the web kind keeps room
+# Helpers (no storage, no contract class) stored compressed, so that the web kind keeps room
 # for a market's kwargs with the PDF reader inside. Read them in src/; --check compares the text.
 PACKED: dict[str, list[str]] = {
-    "IntelligentOracleWeb.py": COMMON + ["common/pdf.py"],
+    "IntelligentOracleWeb.py": COMMON + ["common/consensus.py", "common/pdf.py", "common/web_source.py"],
 }
 
 # kind name -> dist file. Read by tests and scripts/deploy.ts (keep in sync).
@@ -112,13 +112,23 @@ def _pack(modules: list[str]) -> str:
     return f"exec(zlib.decompress(base64.b85decode({data!r})).decode(), globals())"
 
 
-def _unpacked(content: str) -> str:
-    """The same text whatever zlib version compressed it."""
-    return re.sub(
-        r"base64\.b85decode\((['\"])(.*?)\1\)",
-        lambda m: zlib.decompress(base64.b85decode(m[2])).decode("utf-8"),
-        content,
-    )
+_PACKED_LINE = re.compile(r"exec\(zlib\.decompress\(base64\.b85decode\('([0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+)'\)\)\.decode\(\), globals\(\)\)")
+
+
+def _unpacked(target: str, content: str) -> tuple[str, str]:
+    """(the file without its packed code, the packed code): the same whatever zlib version packed it.
+    Only the one line that build.py writes is unpacked; anything else is compared as it is."""
+    found = [(i, m) for i, line in enumerate(content.split("\n")) if (m := _PACKED_LINE.fullmatch(line))]
+    if target not in PACKED or len(found) != 1:
+        return content, ""
+    at, m = found[0]
+    unpacker = zlib.decompressobj()
+    code = unpacker.decompress(base64.b85decode(m[1]))
+    if not unpacker.eof or unpacker.unused_data:
+        return content, ""
+    lines = content.split("\n")
+    lines[at] = "<packed>"
+    return "\n".join(lines), code.decode("utf-8")
 
 
 def render(target: str) -> str:
@@ -140,7 +150,7 @@ def main(argv: list[str]) -> int:
         content = render(target)
         path = DIST / target
         if check:
-            if not path.exists() or _unpacked(path.read_text(encoding="utf-8")) != _unpacked(content):
+            if not path.exists() or _unpacked(target, path.read_text(encoding="utf-8")) != _unpacked(target, content):
                 stale.append(target)
         else:
             path.write_text(content, encoding="utf-8")

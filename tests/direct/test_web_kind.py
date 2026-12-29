@@ -1,6 +1,12 @@
 """Kind "web": construction, evidence modes, two-stage multi-source, verdicts."""
 
+import base64
 import json
+import re
+import sys
+import time
+import zlib
+from pathlib import Path
 
 import pytest
 
@@ -274,15 +280,31 @@ def test_multi_outcome_market_resolves_to_the_canonical_outcome(env, deploy_web)
     assert oracle.get_dict()["potential_outcomes"] == outcomes
 
 
-def _pdf(text: str) -> bytes:
-    import zlib
+def _pdf(*pages: bytes, objects: dict = {}, extra: bytes = b"", kids: str = "", form: bytes = b"") -> bytes:
+    """A real PDF, with the index a PDF needs. `objects` replaces or adds raw objects by number."""
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 3: font}
+    refs = []
+    for i, content in enumerate(pages):
+        n = 10 + 2 * i
+        refs.append(f"{n} 0 R")
+        objs[n] = b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /X1 4 0 R >> >> /Contents %d 0 R >>" % (n + 1)
+        packed = zlib.compress(content)
+        objs[n + 1] = b"<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(packed), packed)
+    objs[2] = f"<< /Type /Pages /Count {len(pages)} /Kids [{kids or ' '.join(refs)}] >>".encode()
+    if form:
+        objs[4] = b"<< /Type /XObject /Subtype /Form /Length %d >>\nstream\n%s\nendstream" % (len(form), form)
+    objs.update(objects)
+    out, where = b"%PDF-1.4\n" + extra, {}
+    for n, body in objs.items():
+        where[n] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    table = b"".join(b"%d 1\n%010d 00000 n \n" % (n, at) for n, at in where.items())
+    return out + b"xref\n%strailer\n<< /Root 1 0 R /Size 99 >>\nstartxref\n%d\n%%%%EOF" % (table, len(out))
 
-    stream = zlib.compress(b"BT /F1 12 Tf 72 700 Td (" + text.encode("cp1252") + b") Tj ET")
-    return (
-        b"%PDF-1.4\n1 0 obj\n<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> /Contents 3 0 R >>\nendobj\n"
-        b"2 0 obj\n<< /Type /Font /Subtype /Type1 >>\nendobj\n"
-        b"3 0 obj\n<< /Filter /FlateDecode /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream\nendobj\n"
-    )
+
+def _says(text: str) -> bytes:
+    return b"BT /F1 12 Tf 72 700 Td (" + text.encode("cp1252") + b") Tj ET"
 
 
 @pytest.fixture
@@ -302,7 +324,7 @@ def _blank(reply):
 
 def test_pdf_is_downloaded_and_read(env, deploy_web, renders_empty):
     oracle = deploy_web()
-    env.vm.mock_web(STATUS_URL, {"status": 200, "body": _pdf("The release has shipped \\(final\\).")})
+    env.vm.mock_web(STATUS_URL, {"status": 200, "body": _pdf(_says("The release has shipped \\(final\\)."))})
     mock_verdict(env.vm, PER_SOURCE, "Yes")
     oracle.resolve_with_attempt("", "a1")
     assert oracle.get_status() == "Resolved"
@@ -311,7 +333,85 @@ def test_pdf_is_downloaded_and_read(env, deploy_web, renders_empty):
 
 def test_pdf_without_text_fails_closed(env, deploy_web, renders_empty):
     oracle = deploy_web()
-    env.vm.mock_web(STATUS_URL, {"status": 200, "body": b"%PDF-1.4\nscanned"})
+    env.vm.mock_web(STATUS_URL, {"status": 200, "body": _pdf(b"q Q")})
     with env.vm.expect_revert("no source could be read"):
         oracle.resolve_with_attempt("", "a1")
     assert oracle.get_status() == "Active"
+
+
+@pytest.fixture(scope="module")
+def pdf_text():
+    names = {"re": re, "zlib": zlib}
+    exec((Path(__file__).parents[2] / "intelligent-contracts/src/common/pdf.py").read_text(encoding="utf-8"), names)
+    return names["_pdf_text"]
+
+
+def test_pdf_follows_the_page_tree(pdf_text):
+    assert pdf_text(_pdf(_says("First"), _says("Second"), kids="12 0 R 10 0 R")) == "Second\nFirst"
+
+
+def test_pdf_with_an_indirect_length(pdf_text):
+    text = _says("Final vote: measure 12 FAILED.")
+    objects = {11: b"<< /Length 18 0 R >>\nstream\n" + text + b"\nendstream", 18: b"%d" % len(text)}
+    assert pdf_text(_pdf(b"", objects=objects)) == "Final vote: measure 12 FAILED."
+
+
+def test_pdf_reads_text_inside_a_form(pdf_text):
+    assert pdf_text(_pdf(_says("Result:") + b" /X1 Do", form=_says("No"))).split() == ["Result:", "No"]
+
+
+def test_pdf_ignores_what_no_page_shows(pdf_text):
+    stray = b"% (Result: Yes) Tj\n10 0 obj\n<< /Type /Page /Contents 98 0 R >>\nendobj\n"
+    objects = {98: b"<< /Length 30 >>\nstream\n" + _says("Yes")[:30].ljust(30) + b"\nendstream"}
+    assert pdf_text(_pdf(_says("Result: No") + b" % (Yes) Tj", extra=stray, objects=objects)) == "Result: No"
+
+
+def test_pdf_never_drops_an_unknown_character(pdf_text):
+    font = {3: b"<< /Type /Font /Subtype /Type1 /Encoding << /Differences [65 /strange] >> >>"}
+    page = _says("The measure passed with votes: A of one hundred cast in the final count.")
+    assert "votes: \ufffd of" in pdf_text(_pdf(page, objects=font))
+    with pytest.raises(ValueError):
+        pdf_text(_pdf(_says("AAAA of 100"), objects=font))
+
+
+@pytest.mark.parametrize("name, pdf", {
+    "invisible text": lambda: _pdf(b"BT 3 Tr /F1 12 Tf (Result: Yes) Tj 0 Tr (Result: No) Tj ET"),
+    "a page that is only an image": lambda: _pdf(_says("Cover"), b"/X1 Do", objects={4: b"<< /Subtype /Image /Length 0 >>\nstream\n\nendstream"}),
+    "a stream with a wrong length": lambda: _pdf(b"", objects={11: b"<< /Length 5 >>\nstream\n" + _says("No") + b"\nendstream"}),
+    "a cut stream": lambda: _pdf(b"", objects={11: b"<< /Filter /FlateDecode /Length 12 >>\nstream\n" + zlib.compress(_says("No"))[:12] + b"\nendstream"}),
+    "another filter": lambda: _pdf(b"", objects={11: b"<< /Filter /LZWDecode /Length 2 >>\nstream\nab\nendstream"}),
+    "a page count that does not match": lambda: _pdf(_says("One"), objects={2: b"<< /Type /Pages /Count 2 /Kids [10 0 R] >>"}),
+    "pages in a circle": lambda: _pdf(_says("One"), kids="10 0 R 2 0 R"),
+    "a form inside itself": lambda: _pdf(b"/X1 Do", form=b"/X1 Do", objects={}),
+    "no index": lambda: b"%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n",
+    "a text field": lambda: _pdf(b"", objects={10: b"<< /Type /Page /Annots [<< /Subtype /Widget /AP << >> >>] /Contents 11 0 R >>"}),
+    "a zip bomb": lambda: _pdf(b" " * 41_000_000),
+    "too much text": lambda: _pdf(_says("x" * 400_001)),
+    "too many tokens": lambda: _pdf(b"0 g " * 1_500_001),
+    "a long number": lambda: _pdf(b"1" * 2_000_000 + b" g"),
+    "nested lists": lambda: _pdf(b"[" * 100_000),
+    "an open string": lambda: _pdf(b"BT /F1 12 Tf (" * 100_000),
+    "open inline images": lambda: _pdf(b"BI \nID " * 200_000),
+    "a huge character map": lambda: _pdf(_says("a"), objects={
+        3: b"<< /Type /Font /Subtype /Type1 /ToUnicode 5 0 R >>",
+        5: b"<< /Length 59 >>\nstream\n1 beginbfrange <00000000> <7fffffff> <0041> endbfrange      \nendstream",
+    }),
+}.items(), ids=lambda v: v if isinstance(v, str) else "")
+def test_pdf_that_cannot_be_read_in_full_is_refused(pdf_text, name, pdf):
+    data, start = pdf(), time.monotonic()
+    with pytest.raises(Exception):
+        pdf_text(data)
+    assert time.monotonic() - start < 10
+
+
+def test_build_check_sees_code_hidden_in_the_packed_form():
+    sys.path.insert(0, str(Path(__file__).parents[2] / "intelligent-contracts"))
+    import build
+
+    for target in build.TARGETS:
+        good = (build.DIST / target).read_text(encoding="utf-8")
+        line = "self._only_owner()"
+        packed = f"base64.b85decode({base64.b85encode(zlib.compress(line.encode())).decode()!r})"
+        assert line in good
+        assert build._unpacked(target, good.replace(line, packed)) != build._unpacked(target, good)
+        assert build._unpacked(target, good + "\n" + build._pack(["common/errors.py"])) != build._unpacked(target, good)
